@@ -372,6 +372,11 @@ h3 {
   max-width: 340px;
 }
 
+/* Sits at the far end of the row, away from the add-resource controls. */
+.inline-form .push-right {
+  margin-left: auto;
+}
+
 input[type="text"],
 input[type="number"],
 input[type="date"],
