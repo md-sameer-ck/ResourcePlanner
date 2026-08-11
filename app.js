@@ -5,15 +5,33 @@
    ========================================================= */
 
 const STORAGE_KEY = 'capacityLedgerState_v1';
+const ACTIVE_TAB_STORAGE_KEY = 'capacityLedgerActiveTab';
 const RESOURCE_COLORS = ['#2B3A67', '#1F9D8A', '#D98E2B', '#D9556B', '#6D5DAB', '#3A8FB7', '#B7772E', '#4E8C5E'];
+const LEAVE_COLORS = ['#E14F73', '#D98E2B', '#6D5DAB', '#3A8FB7', '#4E8C5E'];
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_KEY_RE = /^\d{4}-\d{2}$/;
 
 let state = loadState();
 let currentYear;
 let currentMonth; // 0-indexed
 let activeTab = 'resources';
 
-const today = new Date();
-today.setHours(0, 0, 0, 0);
+let today = startOfToday();
+
+function startOfToday() {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+/** The clock can roll past midnight while the app sits open; keep `today` honest. */
+function refreshToday() {
+  const now = startOfToday();
+  if (now.getTime() === today.getTime()) return false;
+  today = now;
+  return true;
+}
 
 function getDefaultState() {
   return { resourceList: [], monthDataByKey: {} };
@@ -22,15 +40,163 @@ function getDefaultState() {
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) return normalizeState(JSON.parse(raw));
   } catch (err) {
     console.error('Failed to load saved data, starting fresh.', err);
   }
   return getDefaultState();
 }
 
+let storageWarningShown = false;
+
 function saveState() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (err) {
+    // Quota exceeded, or storage blocked (private mode / disabled cookies).
+    console.error('Failed to save data.', err);
+    if (!storageWarningShown) {
+      storageWarningShown = true;
+      showToast('Could not save to this browser — export your data to keep it.');
+    }
+  }
+}
+
+/* ---- Shape validation -------------------------------------------------
+   Anything read back from localStorage or an imported file is untrusted:
+   a half-written or hand-edited file used to crash the whole app on load.
+   Everything is coerced into the expected shape here instead. */
+
+function isDateKey(value) { return typeof value === 'string' && DATE_KEY_RE.test(value); }
+
+/** Colours end up in inline styles and SVG attributes, so only accept literal hex. */
+function safeColor(value, fallback) {
+  return typeof value === 'string' && HEX_COLOR_RE.test(value) ? value : fallback;
+}
+
+function normalizeState(raw) {
+  if (!raw || typeof raw !== 'object') return getDefaultState();
+  const normalized = getDefaultState();
+
+  if (Array.isArray(raw.resourceList)) {
+    const seenIds = new Set();
+    raw.resourceList.forEach(r => {
+      if (!r || typeof r !== 'object' || !r.id) return;
+      const id = String(r.id);
+      if (seenIds.has(id)) return;
+      seenIds.add(id);
+      normalized.resourceList.push({
+        id,
+        name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : 'Unnamed resource',
+        color: safeColor(r.color, null),
+        startDate: isDateKey(r.startDate) ? r.startDate : null,
+        endDate: isDateKey(r.endDate) ? r.endDate : null
+      });
+    });
+  }
+
+  if (raw.monthDataByKey && typeof raw.monthDataByKey === 'object') {
+    Object.keys(raw.monthDataByKey).forEach(key => {
+      if (!MONTH_KEY_RE.test(key)) return;
+      const monthData = normalizeMonthData(raw.monthDataByKey[key]);
+      if (monthData) normalized.monthDataByKey[key] = monthData;
+    });
+  }
+
+  return normalized;
+}
+
+function normalizeMonthData(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const target = raw.target && typeof raw.target === 'object' ? raw.target : {};
+  const result = {
+    target: {
+      baseHours: toNonNegativeNumber(target.baseHours, 480),
+      additionalHours: toNonNegativeNumber(target.additionalHours, 0)
+    },
+    resourceOverrides: {},
+    leaves: {},
+    holidays: {}
+  };
+
+  const overrides = raw.resourceOverrides && typeof raw.resourceOverrides === 'object' ? raw.resourceOverrides : {};
+  Object.keys(overrides).forEach(resourceId => {
+    const o = overrides[resourceId];
+    if (!o || typeof o !== 'object') return;
+    result.resourceOverrides[resourceId] = {
+      month: o.month === 'partial' ? 'partial' : 'full',
+      weekOverrides: pickBillingMap(o.weekOverrides),
+      dayOverrides: pickBillingMap(o.dayOverrides),
+      dayAdjustments: pickNumberMap(o.dayAdjustments),
+      unbillableMonth: !!o.unbillableMonth,
+      unbillableWeeks: pickTruthyMap(o.unbillableWeeks)
+    };
+  });
+
+  const leaves = raw.leaves && typeof raw.leaves === 'object' ? raw.leaves : {};
+  Object.keys(leaves).forEach(dateStr => {
+    if (!isDateKey(dateStr) || !leaves[dateStr] || typeof leaves[dateStr] !== 'object') return;
+    const dayEntry = {};
+    Object.keys(leaves[dateStr]).forEach(resourceId => {
+      const entry = leaves[dateStr][resourceId];
+      if (!entry || typeof entry !== 'object') return;
+      dayEntry[resourceId] = {
+        label: typeof entry.label === 'string' && entry.label.trim() ? entry.label.trim() : 'Leave',
+        color: safeColor(entry.color, LEAVE_COLORS[0])
+      };
+    });
+    if (Object.keys(dayEntry).length) result.leaves[dateStr] = dayEntry;
+  });
+
+  const holidays = raw.holidays && typeof raw.holidays === 'object' ? raw.holidays : {};
+  Object.keys(holidays).forEach(dateStr => {
+    if (!isDateKey(dateStr) || !holidays[dateStr] || typeof holidays[dateStr] !== 'object') return;
+    const label = holidays[dateStr].label;
+    result.holidays[dateStr] = { label: typeof label === 'string' && label.trim() ? label.trim() : 'Holiday' };
+  });
+
+  if (raw.lastBulkAdjust && typeof raw.lastBulkAdjust === 'object' && isDateKey(raw.lastBulkAdjust.fromDate)) {
+    result.lastBulkAdjust = {
+      fromDate: raw.lastBulkAdjust.fromDate,
+      percent: toNonNegativeNumber(raw.lastBulkAdjust.percent, 100)
+    };
+  }
+
+  return result;
+}
+
+function toNonNegativeNumber(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function pickBillingMap(raw) {
+  const out = {};
+  if (raw && typeof raw === 'object') {
+    Object.keys(raw).forEach(key => {
+      if (raw[key] === 'full' || raw[key] === 'partial') out[key] = raw[key];
+    });
+  }
+  return out;
+}
+
+function pickNumberMap(raw) {
+  const out = {};
+  if (raw && typeof raw === 'object') {
+    Object.keys(raw).forEach(key => {
+      const n = Number(raw[key]);
+      if (Number.isFinite(n) && n !== 0) out[key] = n;
+    });
+  }
+  return out;
+}
+
+function pickTruthyMap(raw) {
+  const out = {};
+  if (raw && typeof raw === 'object') {
+    Object.keys(raw).forEach(key => { if (raw[key]) out[key] = true; });
+  }
+  return out;
 }
 
 function getMonthKey(year, month) {
@@ -75,9 +241,22 @@ function getAdjustmentStep(billingType) {
 
 function getResourceColor(resourceId) {
   const resourceObj = state.resourceList.find(r => r.id === resourceId);
-  if (resourceObj && resourceObj.color) return resourceObj.color;
+  if (resourceObj && resourceObj.color) return safeColor(resourceObj.color, RESOURCE_COLORS[0]);
   const idx = state.resourceList.findIndex(r => r.id === resourceId);
   return RESOURCE_COLORS[Math.max(idx, 0) % RESOURCE_COLORS.length];
+}
+
+/** First unused palette colour, so a new resource never collides with an existing one. */
+function nextResourceColor() {
+  const used = new Set(state.resourceList.map(r => r.color).filter(Boolean));
+  const free = RESOURCE_COLORS.find(c => !used.has(c));
+  return free || RESOURCE_COLORS[state.resourceList.length % RESOURCE_COLORS.length];
+}
+
+/** Trims float noise so totals never render as "119.99999999999999h". */
+function formatHours(value) {
+  const n = Math.round(Number(value) * 1000) / 1000;
+  return String(Number.isFinite(n) ? n : 0);
 }
 
 /* =========================================================
@@ -255,10 +434,12 @@ function computeMonthCapacity(year, month) {
     const dateObj = new Date(year, month, day);
     const dateStr = dateKeyFromDate(dateObj);
     const weekNum = getWeekNumberForDate(dateObj, weeks);
+    const isWeekendDay = isWeekend(dateObj);
+    const isHolidayDay = !!monthData.holidays[dateStr];
     let dayTotal = 0;
 
-    if (!isWeekend(dateObj)) {
-      if (monthData.holidays[dateStr]) holidayCount++;
+    if (!isWeekendDay) {
+      if (isHolidayDay) holidayCount++;
       else workingDayCount++;
     }
 
@@ -266,16 +447,20 @@ function computeMonthCapacity(year, month) {
       const result = computeResourceDay(monthKey, resource.id, dateObj, weekNum);
       dayTotal += result.hours;
       resourceWeekTotals[resource.id][weekNum] = (resourceWeekTotals[resource.id][weekNum] || 0) + result.hours;
+      // Only count against days the resource could actually have billed — a weekend or a
+      // holiday is nobody's leave day, and counting them inflated these tallies badly
+      // (a resource unbillable for the month scored ~30 "instances" instead of ~22).
+      if (isWeekendDay || isHolidayDay) return;
       if (result.status === 'leave') leaveInstanceCount++;
       if (result.status === 'unbillable') unbillableInstanceCount++;
     });
 
-    dayTotals[dateStr] = dayTotal;
-    orderedDates.push({ dateObj, dateStr, total: dayTotal, isWeekend: isWeekend(dateObj), isHoliday: !!monthData.holidays[dateStr] });
-    weekTotals[weekNum] = (weekTotals[weekNum] || 0) + dayTotal;
+    dayTotals[dateStr] = roundToQuarter(dayTotal);
+    orderedDates.push({ dateObj, dateStr, total: roundToQuarter(dayTotal), isWeekend: isWeekendDay, isHoliday: isHolidayDay });
+    weekTotals[weekNum] = roundToQuarter((weekTotals[weekNum] || 0) + dayTotal);
   }
 
-  const grandTotal = Object.values(weekTotals).reduce((sum, v) => sum + v, 0);
+  const grandTotal = roundToQuarter(Object.values(weekTotals).reduce((sum, v) => sum + v, 0));
   return {
     weeks, dayTotals, weekTotals, resourceWeekTotals, grandTotal, monthKey,
     orderedDates, workingDayCount, holidayCount, leaveInstanceCount, unbillableInstanceCount
@@ -296,6 +481,7 @@ function renderMonthLabels() {
 }
 
 function renderAll() {
+  refreshToday();
   renderMonthLabels();
   renderResourcesTab();
   renderCalendarTab();
@@ -321,12 +507,15 @@ function renderResourcesTab() {
   const weeks = buildCalendarWeeks(currentYear, currentMonth);
   const listEl = document.getElementById('resourceList');
   const emptyEl = document.getElementById('resourceEmptyState');
+  const capacity = computeMonthCapacity(currentYear, currentMonth);
 
   listEl.innerHTML = '';
   emptyEl.hidden = state.resourceList.length > 0;
 
   state.resourceList.forEach(resource => {
     const override = getResourceOverride(monthKey, resource.id);
+    const monthTotal = Object.values(capacity.resourceWeekTotals[resource.id] || {})
+      .reduce((sum, v) => sum + v, 0);
     const activeThisMonth = isResourceActiveInMonth(resource, currentYear, currentMonth);
     const card = document.createElement('div');
     card.className = 'resource-card';
@@ -378,6 +567,12 @@ function renderResourcesTab() {
       renderCalcTab();
     });
     top.appendChild(monthSelect);
+
+    const totalChip = document.createElement('span');
+    totalChip.className = 'resource-total-chip';
+    totalChip.textContent = `${formatHours(monthTotal)}h`;
+    totalChip.title = `${resource.name}'s planned hours for ${formatMonthLabel(currentYear, currentMonth)}`;
+    top.appendChild(totalChip);
 
     const removeBtn = document.createElement('button');
     removeBtn.className = 'danger-btn';
@@ -501,8 +696,18 @@ document.getElementById('addResourceForm').addEventListener('submit', e => {
   const input = document.getElementById('newResourceName');
   const name = input.value.trim();
   if (!name) return;
-  state.resourceList.push({ id: 'res_' + Date.now() + '_' + Math.floor(Math.random() * 1000) });
-  state.resourceList[state.resourceList.length - 1].name = name;
+  if (state.resourceList.some(r => r.name.toLowerCase() === name.toLowerCase())) {
+    showToast(`${name} is already on this project`);
+    input.select();
+    return;
+  }
+  state.resourceList.push({
+    id: 'res_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+    name,
+    color: nextResourceColor(), // pinned at creation, so removing a resource can't reshuffle everyone's colour
+    startDate: null,
+    endDate: null
+  });
   saveState();
   input.value = '';
   renderAll();
@@ -573,14 +778,18 @@ function renderCalendarTab() {
       dotsWrap.className = 'cal-dots';
       let hasDots = false;
 
-      state.resourceList.forEach(resource => {
-        const result = computeResourceDay(monthKey, resource.id, dateObj, weekNum);
+      const dayResults = state.resourceList.map(resource => ({
+        resource,
+        result: computeResourceDay(monthKey, resource.id, dateObj, weekNum)
+      }));
+
+      dayResults.forEach(({ resource, result }) => {
         dayTotal += result.hours;
         const showDot = !holiday && (result.status === 'working' || !isWeekendDay);
         if (showDot) {
           const dot = document.createElement('span');
           dot.className = 'dot';
-          if (result.status === 'leave') dot.style.background = result.color || getResourceColor(resource.id);
+          if (result.status === 'leave') dot.style.background = safeColor(result.color, getResourceColor(resource.id));
           else if (result.status === 'unbillable' || result.status === 'unassigned') dot.style.background = 'var(--ink-faint)';
           else if (result.status === 'working' && result.billingType === 'full') dot.style.background = 'var(--full)';
           else if (result.status === 'working') dot.style.background = 'var(--partial)';
@@ -591,9 +800,11 @@ function renderCalendarTab() {
 
       if (hasDots) cell.appendChild(dotsWrap);
 
+      dayTotal = roundToQuarter(dayTotal);
+
       const hoursEl = document.createElement('div');
       hoursEl.className = 'cal-hours';
-      hoursEl.textContent = dayTotal;
+      hoursEl.textContent = formatHours(dayTotal);
       cell.appendChild(hoursEl);
 
       const hoursLabel = document.createElement('div');
@@ -609,19 +820,25 @@ function renderCalendarTab() {
       barTrack.appendChild(barFill);
       cell.appendChild(barTrack);
 
-      const tooltipLines = state.resourceList.map(resource => {
-        const result = computeResourceDay(monthKey, resource.id, dateObj, weekNum);
+      const tooltipLines = dayResults.map(({ resource, result }) => {
         let line = `${resource.name}: `;
         if (result.status === 'leave') line += `On leave (${result.label || 'Leave'})`;
         else if (result.status === 'unbillable') line += 'Unbillable this period';
         else if (result.status === 'unassigned') line += 'Not assigned this period';
         else if (result.status === 'weekend') line += 'Off (weekend)';
-        else line += `${result.hours}h`;
+        else line += `${formatHours(result.hours)}h`;
         return line;
       });
       cell.title = `${formatShortDate(dateObj)}${holiday ? ' — ' + holiday.label : ''}\n${tooltipLines.join('\n')}`;
 
+      // Keyboard-reachable: the cell opens a dialog, so it needs to behave like a button.
+      cell.tabIndex = 0;
+      cell.setAttribute('role', 'button');
+      cell.setAttribute('aria-label', `${formatShortDate(dateObj)}, ${formatHours(dayTotal)} hours planned`);
       cell.addEventListener('click', () => openDayModal(dateObj));
+      cell.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDayModal(dateObj); }
+      });
       grid.appendChild(cell);
     });
   });
@@ -640,9 +857,7 @@ function openDayModal(dateObj) {
   const existingHoliday = monthData.holidays[dateStr];
   const isWeekendDay = isWeekend(dateObj);
 
-  const modalRoot = document.getElementById('modalRoot');
-  modalRoot.innerHTML = '';
-  modalRoot.hidden = false;
+  prepareModal();
 
   const card = document.createElement('div');
   card.className = 'modal-card';
@@ -707,7 +922,8 @@ function openDayModal(dateObj) {
     rowControls.forEach(({ isUnbillable, isRowInactive, adjustSlider, refreshAdjustUI, getEffectiveBillingType }) => {
       if (isUnbillable || isRowInactive()) return;
       const base = getEffectiveBillingType() === 'full' ? 8 : 4;
-      adjustSlider.value = String(roundToQuarter(base * (percent - 100) / 100));
+      const delta = roundToQuarter(base * (percent - 100) / 100);
+      adjustSlider.value = String(Math.min(4, Math.max(-4, delta))); // stay inside the slider's own range
       refreshAdjustUI();
     });
   });
@@ -790,7 +1006,7 @@ function openDayModal(dateObj) {
     leaveLabelInput.value = leaveEntry ? leaveEntry.label : '';
     const leaveColorInput = document.createElement('input');
     leaveColorInput.type = 'color';
-    leaveColorInput.value = leaveEntry ? leaveEntry.color : LEAVE_COLORS[0];
+    leaveColorInput.value = leaveEntry ? safeColor(leaveEntry.color, LEAVE_COLORS[0]) : LEAVE_COLORS[0];
     extraWrap.appendChild(leaveLabelInput);
     extraWrap.appendChild(leaveColorInput);
     row.appendChild(extraWrap);
@@ -823,10 +1039,17 @@ function openDayModal(dateObj) {
 
     function refreshAdjustUI() {
       const billingType = currentEffectiveBillingType();
-      adjustSlider.step = String(getAdjustmentStep(billingType));
+      const step = String(getAdjustmentStep(billingType));
+      if (adjustSlider.step !== step) {
+        // A range input snaps its value to the step, so re-apply the value afterwards or
+        // switching Full <-> Partial would quietly round the user's fine-tune away.
+        const current = parseFloat(adjustSlider.value) || 0;
+        adjustSlider.step = step;
+        adjustSlider.value = String(roundToQuarter(Math.round(current / Number(step)) * Number(step)));
+      }
       const base = billingType === 'full' ? 8 : 4;
       const delta = parseFloat(adjustSlider.value) || 0;
-      adjustReadout.textContent = Math.max(0, roundToQuarter(base + delta)) + 'h';
+      adjustReadout.textContent = formatHours(Math.max(0, roundToQuarter(base + delta))) + 'h';
     }
 
     function refreshRowState() {
@@ -839,6 +1062,10 @@ function openDayModal(dateObj) {
       refreshAdjustUI();
     }
 
+    // Step first, then value: a range input rounds any value that doesn't sit on its step,
+    // and with the default step of 1 a saved ±0.125/±0.25 adjustment was being wiped to 0
+    // the moment the day was reopened.
+    adjustSlider.step = String(getAdjustmentStep(currentEffectiveBillingType()));
     adjustSlider.value = String(result.status === 'working' ? (result.adjustment || 0) : 0);
     adjustSlider.addEventListener('input', refreshAdjustUI);
     leaveToggle.addEventListener('change', refreshRowState);
@@ -877,8 +1104,7 @@ function openDayModal(dateObj) {
   actions.appendChild(saveBtn);
   card.appendChild(actions);
 
-  modalRoot.appendChild(card);
-  modalRoot.addEventListener('click', e => { if (e.target === modalRoot) closeModal(); }, { once: true });
+  mountModal(card);
 }
 
 function saveDayModal({ monthKey, dateStr, holidayCheckbox, holidayLabelInput, rowControls }) {
@@ -936,10 +1162,65 @@ function saveDayModal({ monthKey, dateStr, holidayCheckbox, holidayLabelInput, r
   showToast('Day updated');
 }
 
+/* =========================================================
+   MODAL PLUMBING
+   ========================================================= */
+
+const FOCUSABLE_SELECTOR = 'button, input:not([type="hidden"]), select, textarea, [tabindex]:not([tabindex="-1"])';
+let lastFocusedBeforeModal = null;
+
+/** Clears any open modal and remembers what to hand focus back to on close. */
+function prepareModal() {
+  lastFocusedBeforeModal = document.activeElement;
+  const modalRoot = document.getElementById('modalRoot');
+  modalRoot.innerHTML = '';
+  modalRoot.hidden = false;
+  return modalRoot;
+}
+
+function mountModal(card) {
+  const modalRoot = document.getElementById('modalRoot');
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-modal', 'true');
+  card.tabIndex = -1;
+  modalRoot.appendChild(card);
+  // Assigned (not addEventListener + { once: true }) — the old listener was torn down by the
+  // first click *inside* the card, after which backdrop clicks silently stopped closing it.
+  modalRoot.onclick = e => { if (e.target === modalRoot) closeModal(); };
+  document.addEventListener('keydown', handleModalKeydown, true);
+  card.focus();
+}
+
+function handleModalKeydown(e) {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeModal();
+    return;
+  }
+  if (e.key !== 'Tab') return;
+  const card = document.querySelector('#modalRoot .modal-card');
+  if (!card) return;
+  const focusable = Array.from(card.querySelectorAll(FOCUSABLE_SELECTOR)).filter(el => !el.disabled && el.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (e.shiftKey && (document.activeElement === first || document.activeElement === card)) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 function closeModal() {
   const modalRoot = document.getElementById('modalRoot');
+  document.removeEventListener('keydown', handleModalKeydown, true);
+  modalRoot.onclick = null;
   modalRoot.hidden = true;
   modalRoot.innerHTML = '';
+  if (lastFocusedBeforeModal && document.contains(lastFocusedBeforeModal)) lastFocusedBeforeModal.focus();
+  lastFocusedBeforeModal = null;
 }
 
 /* =========================================================
@@ -962,14 +1243,15 @@ function computeProjectedTotal(fromDateStr, percent) {
     const dateStr = dateKeyFromDate(dateObj);
     const weekNum = getWeekNumberForDate(dateObj, weeks);
 
-    if (dateStr < fromDateStr) {
+    // Days before the cut-off, and weekends (which the tool never touches — weekend overtime
+    // is logged by hand), keep whatever is already saved. Skipping weekends outright used to
+    // drop that overtime from the projection, so the preview disagreed with the applied result.
+    if (dateStr < fromDateStr || isWeekend(dateObj)) {
       state.resourceList.forEach(resource => {
         total += computeResourceDay(monthKey, resource.id, dateObj, weekNum).hours;
       });
       continue;
     }
-
-    if (isWeekend(dateObj)) continue;
 
     state.resourceList.forEach(resource => {
       if (!isResourceEligibleForBulkAdjust(monthKey, resource, dateStr, weekNum)) return;
@@ -979,7 +1261,7 @@ function computeProjectedTotal(fromDateStr, percent) {
       total += Math.max(0, roundToQuarter(base + delta));
     });
   }
-  return total;
+  return roundToQuarter(total);
 }
 
 function openBulkAdjustModal() {
@@ -994,9 +1276,7 @@ function openBulkAdjustModal() {
   const defaultFromDate = (today >= new Date(currentYear, currentMonth, 1) && today <= new Date(currentYear, currentMonth, daysInMonth))
     ? dateKeyFromDate(today) : monthStartStr;
 
-  const modalRoot = document.getElementById('modalRoot');
-  modalRoot.innerHTML = '';
-  modalRoot.hidden = false;
+  prepareModal();
 
   const card = document.createElement('div');
   card.className = 'modal-card';
@@ -1044,12 +1324,24 @@ function openBulkAdjustModal() {
   preview.className = 'bulk-preview';
   card.appendChild(preview);
 
+  /** A date input can be cleared or typed outside its min/max, which used to produce an
+      "Invalid Date" label and silently apply the adjustment to the whole month. */
+  function normalizedFromDate() {
+    let value = fromInput.value;
+    if (!isDateKey(value)) value = defaultFromDate;
+    if (value < monthStartStr) value = monthStartStr;
+    if (value > monthEndStr) value = monthEndStr;
+    if (fromInput.value !== value) fromInput.value = value;
+    return value;
+  }
+
   function refreshPreview() {
     const percent = parseFloat(slider.value);
     const isAdjusted = percent !== 100;
     sliderReadout.textContent = percent.toFixed(3).replace(/\.?0+$/, '') + '%';
 
-    const fromDateLabel = formatShortDate(new Date(fromInput.value + 'T00:00:00'));
+    const fromDateStr = normalizedFromDate();
+    const fromDateLabel = formatShortDate(new Date(fromDateStr + 'T00:00:00'));
     const fullHoursNew = Math.max(0, roundToQuarter(8 * (1 + (percent - 100) / 100)));
     const partialHoursNew = Math.max(0, roundToQuarter(4 * (1 + (percent - 100) / 100)));
 
@@ -1069,16 +1361,16 @@ function openBulkAdjustModal() {
       </div>
     `).join('');
 
-    const projectedTotal = computeProjectedTotal(fromInput.value, percent);
-    const diff = projectedTotal - targetTotal;
+    const projectedTotal = computeProjectedTotal(fromDateStr, percent);
+    const diff = roundToQuarter(projectedTotal - targetTotal);
     preview.innerHTML = `
-      <div class="bulk-preview-row"><span>Projected month total</span><strong>${projectedTotal}h</strong></div>
-      <div class="bulk-preview-row ${diff >= 0 ? 'positive' : 'negative'}"><span>Vs. target (${targetTotal}h)</span><strong>${diff >= 0 ? '+' : ''}${diff}h</strong></div>
+      <div class="bulk-preview-row"><span>Projected month total</span><strong>${formatHours(projectedTotal)}h</strong></div>
+      <div class="bulk-preview-row ${diff >= 0 ? 'positive' : 'negative'}"><span>Vs. target (${formatHours(targetTotal)}h)</span><strong>${diff >= 0 ? '+' : ''}${formatHours(diff)}h</strong></div>
     `;
   }
 
   function persistRemembered() {
-    monthData.lastBulkAdjust = { fromDate: fromInput.value, percent: parseFloat(slider.value) };
+    monthData.lastBulkAdjust = { fromDate: normalizedFromDate(), percent: parseFloat(slider.value) };
     saveState();
   }
 
@@ -1114,15 +1406,14 @@ function openBulkAdjustModal() {
   applyBtn.textContent = 'Apply';
   applyBtn.addEventListener('click', () => {
     persistRemembered();
-    applyBulkAdjust(fromInput.value, parseFloat(slider.value));
+    applyBulkAdjust(normalizedFromDate(), parseFloat(slider.value));
   });
   actions.appendChild(resetBtn);
   actions.appendChild(cancelBtn);
   actions.appendChild(applyBtn);
   card.appendChild(actions);
 
-  modalRoot.appendChild(card);
-  modalRoot.addEventListener('click', e => { if (e.target === modalRoot) closeModal(); }, { once: true });
+  mountModal(card);
 }
 
 function applyBulkAdjust(fromDateStr, percent) {
@@ -1165,16 +1456,18 @@ document.getElementById('bulkAdjustBtn').addEventListener('click', openBulkAdjus
    RENDER: LEAVES & HOLIDAYS TAB
    ========================================================= */
 
-const LEAVE_COLORS = ['#E14F73', '#D98E2B', '#6D5DAB', '#3A8FB7', '#4E8C5E'];
 let selectedLeaveColor = LEAVE_COLORS[0];
 
 function renderLeaveColorPicker() {
   const wrap = document.getElementById('leaveColorPicker');
   wrap.innerHTML = '';
   LEAVE_COLORS.forEach(color => {
-    const swatch = document.createElement('span');
+    const swatch = document.createElement('button');
+    swatch.type = 'button'; // inside a form, a bare <button> would submit it
     swatch.className = 'color-swatch' + (color === selectedLeaveColor ? ' selected' : '');
     swatch.style.background = color;
+    swatch.setAttribute('aria-label', `Tag colour ${color}`);
+    swatch.setAttribute('aria-pressed', color === selectedLeaveColor ? 'true' : 'false');
     swatch.addEventListener('click', () => {
       selectedLeaveColor = color;
       renderLeaveColorPicker();
@@ -1195,10 +1488,8 @@ function renderLeavesTab() {
 
   const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
   const defaultDate = dateKeyFromParts(currentYear, currentMonth, 1);
-  document.getElementById('leaveStartDate').min = defaultDate;
-  document.getElementById('leaveStartDate').max = dateKeyFromParts(currentYear, currentMonth, daysInMonth);
-  document.getElementById('leaveEndDate').min = defaultDate;
-  document.getElementById('leaveEndDate').max = dateKeyFromParts(currentYear, currentMonth, daysInMonth);
+  // Leave dates are deliberately unbounded — a holiday spanning a month end is common, and
+  // the range used to be clamped to the viewed month, silently discarding the rest of it.
   document.getElementById('holidayDate').min = defaultDate;
   document.getElementById('holidayDate').max = dateKeyFromParts(currentYear, currentMonth, daysInMonth);
 
@@ -1218,7 +1509,7 @@ function renderLeavesTab() {
     const rowEl = document.createElement('div');
     rowEl.className = 'tag-row';
     rowEl.innerHTML = `
-      <span class="tag-color-chip" style="background:${row.entry.color}"></span>
+      <span class="tag-color-chip" style="background:${safeColor(row.entry.color, LEAVE_COLORS[0])}"></span>
       <span class="tag-date">${row.dateStr.slice(5)}</span>
       <span class="tag-meta"><strong>${escapeHtml(row.resourceName)}</strong><span>${escapeHtml(row.entry.label)}</span></span>
     `;
@@ -1274,8 +1565,6 @@ function escapeHtml(str) {
 
 document.getElementById('addLeaveForm').addEventListener('submit', e => {
   e.preventDefault();
-  const monthKey = getCurrentMonthKey();
-  const monthData = getMonthData(monthKey);
   const resourceId = document.getElementById('leaveResourceSelect').value;
   const startStr = document.getElementById('leaveStartDate').value;
   const endStr = document.getElementById('leaveEndDate').value;
@@ -1285,15 +1574,20 @@ document.getElementById('addLeaveForm').addEventListener('submit', e => {
   const start = new Date(startStr + 'T00:00:00');
   const end = new Date(endStr + 'T00:00:00');
   if (end < start) { showToast('End date must be on or after start date'); return; }
+  if ((end - start) / 86400000 > 366) { showToast('Pick a range of a year or less'); return; }
 
   let addedCount = 0;
+  let outsideThisMonthCount = 0;
   const cursor = new Date(start);
   while (cursor <= end) {
-    if (!isWeekend(cursor) && cursor.getMonth() === currentMonth) {
+    if (!isWeekend(cursor)) {
+      // A range can cross a month boundary, so each day is written into its own month bucket.
+      const monthData = getMonthData(getMonthKey(cursor.getFullYear(), cursor.getMonth()));
       const dateStr = dateKeyFromDate(cursor);
       if (!monthData.leaves[dateStr]) monthData.leaves[dateStr] = {};
       monthData.leaves[dateStr][resourceId] = { label, color: selectedLeaveColor };
       addedCount++;
+      if (cursor.getMonth() !== currentMonth || cursor.getFullYear() !== currentYear) outsideThisMonthCount++;
     }
     cursor.setDate(cursor.getDate() + 1);
   }
@@ -1303,7 +1597,9 @@ document.getElementById('addLeaveForm').addEventListener('submit', e => {
   renderLeavesTab();
   renderCalendarTab();
   renderCalcTab();
-  showToast(addedCount ? `Leave added for ${addedCount} working day(s)` : 'No working days in that range');
+  if (!addedCount) showToast('No working days in that range');
+  else if (outsideThisMonthCount) showToast(`Leave added for ${addedCount} working day(s), ${outsideThisMonthCount} in other months`);
+  else showToast(`Leave added for ${addedCount} working day(s)`);
 });
 
 document.getElementById('addHolidayForm').addEventListener('submit', e => {
@@ -1333,24 +1629,26 @@ function renderCalcTab() {
 
   const baseInput = document.getElementById('baseTargetInput');
   const additionalInput = document.getElementById('additionalTargetInput');
-  baseInput.value = monthData.target.baseHours;
-  additionalInput.value = monthData.target.additionalHours;
+  // Don't rewrite a field the user is typing in — it used to fight the caret and made the
+  // field impossible to clear before entering a new number.
+  if (document.activeElement !== baseInput) baseInput.value = monthData.target.baseHours;
+  if (document.activeElement !== additionalInput) additionalInput.value = monthData.target.additionalHours;
 
-  const targetTotal = Number(monthData.target.baseHours || 0) + Number(monthData.target.additionalHours || 0);
+  const targetTotal = roundToQuarter(Number(monthData.target.baseHours || 0) + Number(monthData.target.additionalHours || 0));
   const targetRounded = Math.round(targetTotal / 10) * 10;
-  document.getElementById('targetTotalReadout').textContent = targetTotal;
-  document.getElementById('targetRoundedReadout').textContent = targetRounded;
+  document.getElementById('targetTotalReadout').textContent = formatHours(targetTotal);
+  document.getElementById('targetRoundedReadout').textContent = formatHours(targetRounded);
 
-  const surplusActual = capacity.grandTotal - targetTotal;
-  const surplusRounded = capacity.grandTotal - targetRounded;
+  const surplusActual = roundToQuarter(capacity.grandTotal - targetTotal);
+  const surplusRounded = roundToQuarter(capacity.grandTotal - targetRounded);
 
   const summaryCards = document.getElementById('summaryCards');
   summaryCards.innerHTML = '';
   const cards = [
-    { label: 'Planned capacity', value: capacity.grandTotal, cls: '' },
-    { label: 'Target (exact)', value: targetTotal, cls: '' },
-    { label: 'Surplus vs. exact target', value: (surplusActual >= 0 ? '+' : '') + surplusActual, cls: surplusActual >= 0 ? 'positive' : 'negative' },
-    { label: 'Surplus vs. rounded target', value: (surplusRounded >= 0 ? '+' : '') + surplusRounded, cls: surplusRounded >= 0 ? 'positive' : 'negative' },
+    { label: 'Planned capacity', value: formatHours(capacity.grandTotal), cls: '' },
+    { label: 'Target (exact)', value: formatHours(targetTotal), cls: '' },
+    { label: 'Surplus vs. exact target', value: (surplusActual >= 0 ? '+' : '') + formatHours(surplusActual), cls: surplusActual >= 0 ? 'positive' : 'negative' },
+    { label: 'Surplus vs. rounded target', value: (surplusRounded >= 0 ? '+' : '') + formatHours(surplusRounded), cls: surplusRounded >= 0 ? 'positive' : 'negative' },
     { label: 'Working days', value: capacity.workingDayCount, cls: '' },
     { label: 'Public holidays', value: capacity.holidayCount, cls: '' },
     { label: 'Leave instances', value: capacity.leaveInstanceCount, cls: '' },
@@ -1362,10 +1660,8 @@ function renderCalcTab() {
     card.innerHTML = `<div class="label">${c.label}</div><div class="value">${c.value}</div>`;
     summaryCards.appendChild(card);
   });
-  const summaryColumns = Math.ceil(cards.length / 2);
-  summaryCards.style.gridTemplateColumns = window.innerWidth > 700
-    ? `repeat(${summaryColumns}, minmax(150px, 1fr))`
-    : '';
+  // Column count is left to the stylesheet's auto-fit grid; the old inline override was
+  // computed from window.innerWidth at render time and never reflowed on resize.
 
   renderDailyHoursChart(capacity, targetTotal);
   renderCompositionChart(capacity);
@@ -1381,10 +1677,10 @@ function renderCalcTab() {
     const rangeLabel = `${formatShortDate(inMonthDays[0])} – ${formatShortDate(inMonthDays[inMonthDays.length - 1])}`;
     const total = capacity.weekTotals[weekNum] || 0;
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>Week ${weekNum}</td><td>${rangeLabel}</td><td class="num">${total}</td>`;
+    tr.innerHTML = `<td>Week ${weekNum}</td><td>${rangeLabel}</td><td class="num">${formatHours(total)}</td>`;
     weeklyBody.appendChild(tr);
   });
-  weeklyFoot.innerHTML = `<tr><td colspan="2">Grand total</td><td class="num">${capacity.grandTotal}</td></tr>`;
+  weeklyFoot.innerHTML = `<tr><td colspan="2">Grand total</td><td class="num">${formatHours(capacity.grandTotal)}</td></tr>`;
 
   // Matrix table
   const matrixHead = document.querySelector('#matrixTable thead tr');
@@ -1398,16 +1694,16 @@ function renderCalcTab() {
     if (!isResourceActiveInMonth(resource, currentYear, currentMonth)) return;
     let resourceTotal = 0;
     const cells = weekNumbers.map(w => {
-      const val = capacity.resourceWeekTotals[resource.id][w] || 0;
+      const val = (capacity.resourceWeekTotals[resource.id] || {})[w] || 0;
       resourceTotal += val;
-      return `<td class="num">${val}</td>`;
+      return `<td class="num">${formatHours(val)}</td>`;
     }).join('');
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${escapeHtml(resource.name)}</td>${cells}<td class="num"><strong>${resourceTotal}</strong></td>`;
+    tr.innerHTML = `<td>${escapeHtml(resource.name)}</td>${cells}<td class="num"><strong>${formatHours(resourceTotal)}</strong></td>`;
     matrixBody.appendChild(tr);
   });
-  const footCells = weekNumbers.map(w => `<td class="num">${capacity.weekTotals[w] || 0}</td>`).join('');
-  matrixFoot.innerHTML = `<tr><td>All resources</td>${footCells}<td class="num">${capacity.grandTotal}</td></tr>`;
+  const footCells = weekNumbers.map(w => `<td class="num">${formatHours(capacity.weekTotals[w] || 0)}</td>`).join('');
+  matrixFoot.innerHTML = `<tr><td>All resources</td>${footCells}<td class="num">${formatHours(capacity.grandTotal)}</td></tr>`;
 }
 
 /** Bar chart of planned hours per day, with a dashed reference line for the average daily target. */
@@ -1435,7 +1731,7 @@ function renderDailyHoursChart(capacity, targetTotal) {
       if (result.hours <= 0) return;
       const segH = maxHours > 0 ? (result.hours / maxHours) * plotH : 0;
       yCursor -= segH;
-      bars += `<rect x="${x.toFixed(1)}" y="${yCursor.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${segH.toFixed(1)}" fill="${getResourceColor(resource.id)}"><title>${escapeHtml(resource.name)} — ${formatShortDate(d.dateObj)}: ${result.hours}h</title></rect>`;
+      bars += `<rect x="${x.toFixed(1)}" y="${yCursor.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${segH.toFixed(1)}" fill="${getResourceColor(resource.id)}"><title>${escapeHtml(resource.name)} — ${formatShortDate(d.dateObj)}: ${formatHours(result.hours)}h</title></rect>`;
     });
   });
 
@@ -1488,12 +1784,12 @@ function renderCompositionChart(capacity) {
 }
 
 document.getElementById('baseTargetInput').addEventListener('input', e => {
-  getMonthData(getCurrentMonthKey()).target.baseHours = Number(e.target.value) || 0;
+  getMonthData(getCurrentMonthKey()).target.baseHours = toNonNegativeNumber(e.target.value, 0);
   saveState();
   renderCalcTab();
 });
 document.getElementById('additionalTargetInput').addEventListener('input', e => {
-  getMonthData(getCurrentMonthKey()).target.additionalHours = Number(e.target.value) || 0;
+  getMonthData(getCurrentMonthKey()).target.additionalHours = toNonNegativeNumber(e.target.value, 0);
   saveState();
   renderCalcTab();
 });
@@ -1502,16 +1798,34 @@ document.getElementById('additionalTargetInput').addEventListener('input', e => 
    TABS
    ========================================================= */
 
+const TAB_NAMES = ['resources', 'calendar', 'leaves', 'calc'];
+
+function setActiveTab(name) {
+  if (!TAB_NAMES.includes(name)) return;
+  activeTab = name;
+  document.querySelectorAll('.tab-btn').forEach(b => {
+    const isActive = b.dataset.tab === name;
+    b.classList.toggle('active', isActive);
+    b.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    b.tabIndex = isActive ? 0 : -1;
+  });
+  document.querySelectorAll('.tab-panel').forEach(panel => {
+    panel.classList.toggle('active', panel.id === 'tab-' + name);
+  });
+  try { localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, name); } catch (err) { /* storage optional */ }
+}
+
 document.querySelectorAll('.tab-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    activeTab = btn.dataset.tab;
-    document.querySelectorAll('.tab-btn').forEach(b => {
-      b.classList.toggle('active', b === btn);
-      b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
-    });
-    document.querySelectorAll('.tab-panel').forEach(panel => {
-      panel.classList.toggle('active', panel.id === 'tab-' + activeTab);
-    });
+  btn.addEventListener('click', () => setActiveTab(btn.dataset.tab));
+  // Arrow-key navigation, as expected of a tablist.
+  btn.addEventListener('keydown', e => {
+    const offset = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : (e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0);
+    if (!offset) return;
+    e.preventDefault();
+    const idx = TAB_NAMES.indexOf(btn.dataset.tab);
+    const next = TAB_NAMES[(idx + offset + TAB_NAMES.length) % TAB_NAMES.length];
+    setActiveTab(next);
+    document.querySelector(`.tab-btn[data-tab="${next}"]`).focus();
   });
 });
 
@@ -1545,14 +1859,25 @@ document.getElementById('monthPicker').addEventListener('change', e => {
    IMPORT / EXPORT
    ========================================================= */
 
-document.getElementById('exportBtn').addEventListener('click', () => {
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+/** Firefox ignores a click on a detached anchor, and revoking the URL synchronously can
+    cancel the download — so attach, click, then clean up on the next tick. */
+function downloadFile(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `capacity-ledger-${getCurrentMonthKey()}.json`;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => {
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 0);
+}
+
+document.getElementById('exportBtn').addEventListener('click', () => {
+  downloadFile(`resource-planner-${getCurrentMonthKey()}.json`, JSON.stringify(state, null, 2), 'application/json');
 });
 
 document.getElementById('importBtn').addEventListener('click', () => {
@@ -1565,9 +1890,13 @@ document.getElementById('importFileInput').addEventListener('change', e => {
   reader.onload = () => {
     try {
       const parsed = JSON.parse(reader.result);
-      if (!parsed.resourceList || !parsed.monthDataByKey) throw new Error('Unrecognized file format');
-      if (confirm('This replaces all current data with the imported file. Continue?')) {
-        state = parsed;
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.resourceList) || !parsed.monthDataByKey) {
+        throw new Error('Unrecognized file format');
+      }
+      const normalized = normalizeState(parsed); // discard anything malformed before it reaches the UI
+      const monthCount = Object.keys(normalized.monthDataByKey).length;
+      if (confirm(`This replaces all current data with the imported file (${normalized.resourceList.length} resource(s), ${monthCount} month(s)). Continue?`)) {
+        state = normalized;
         saveState();
         renderAll();
         showToast('Data imported');
@@ -1577,7 +1906,161 @@ document.getElementById('importFileInput').addEventListener('change', e => {
     }
     e.target.value = '';
   };
+  reader.onerror = () => {
+    alert('Could not read this file.');
+    e.target.value = '';
+  };
   reader.readAsText(file);
+});
+
+/* =========================================================
+   MONTH TOOLS: COPY SETUP, CSV EXPORT, CLEAR MONTH
+   ========================================================= */
+
+/**
+ * Carries the recurring part of a month's setup forward: targets, each resource's
+ * month default, and their week-level overrides. Date-specific things (leaves, holidays,
+ * per-day overrides and fine-tunes) are intentionally not copied — they don't repeat.
+ */
+document.getElementById('copyPrevMonthBtn').addEventListener('click', () => {
+  const prevDate = new Date(currentYear, currentMonth - 1, 1);
+  const prevKey = getMonthKey(prevDate.getFullYear(), prevDate.getMonth());
+  const prevLabel = formatMonthLabel(prevDate.getFullYear(), prevDate.getMonth());
+  const prevData = state.monthDataByKey[prevKey];
+
+  if (!prevData) { showToast(`Nothing saved for ${prevLabel} yet`); return; }
+  if (!state.resourceList.length) { showToast('Add a resource first'); return; }
+
+  const confirmed = confirm(
+    `Copy ${prevLabel}'s setup into ${formatMonthLabel(currentYear, currentMonth)}?\n\n` +
+    'Copies: target hours, each resource\'s month default and week overrides.\n' +
+    'Does not copy: leaves, holidays, or per-day adjustments.\n\n' +
+    'Existing billing defaults for this month will be overwritten.'
+  );
+  if (!confirmed) return;
+
+  const monthData = getMonthData(getCurrentMonthKey());
+  const weekCount = buildCalendarWeeks(currentYear, currentMonth).length;
+  monthData.target = {
+    baseHours: toNonNegativeNumber(prevData.target && prevData.target.baseHours, 480),
+    additionalHours: toNonNegativeNumber(prevData.target && prevData.target.additionalHours, 0)
+  };
+
+  let copiedResources = 0;
+  state.resourceList.forEach(resource => {
+    const source = prevData.resourceOverrides[resource.id];
+    if (!source) return;
+    const override = getResourceOverride(getCurrentMonthKey(), resource.id);
+    override.month = source.month === 'partial' ? 'partial' : 'full';
+    override.unbillableMonth = !!source.unbillableMonth;
+    override.weekOverrides = {};
+    override.unbillableWeeks = {};
+    // Months hold a different number of weeks, so only copy weeks this month actually has.
+    for (let week = 1; week <= weekCount; week++) {
+      if (source.unbillableWeeks && source.unbillableWeeks[week]) override.unbillableWeeks[week] = true;
+      else if (source.weekOverrides && source.weekOverrides[week]) override.weekOverrides[week] = source.weekOverrides[week];
+    }
+    copiedResources++;
+  });
+
+  saveState();
+  renderAll();
+  showToast(`Copied ${prevLabel} setup for ${copiedResources} resource(s)`);
+});
+
+function csvCell(value) {
+  const str = value === null || value === undefined ? '' : String(value);
+  return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+}
+
+/** Per-day, per-resource breakdown plus weekly and summary sections, for handing to finance. */
+function buildMonthCsv() {
+  const capacity = computeMonthCapacity(currentYear, currentMonth);
+  const monthData = getMonthData(capacity.monthKey);
+  const resources = state.resourceList.filter(r => isResourceActiveInMonth(r, currentYear, currentMonth));
+  const targetTotal = roundToQuarter(Number(monthData.target.baseHours || 0) + Number(monthData.target.additionalHours || 0));
+  const rows = [];
+
+  rows.push([`Resource Planner — ${formatMonthLabel(currentYear, currentMonth)}`]);
+  rows.push([]);
+  rows.push(['Date', 'Day', 'Week', 'Type', ...resources.map(r => r.name), 'Total', 'Notes']);
+
+  capacity.orderedDates.forEach(day => {
+    const weekNum = getWeekNumberForDate(day.dateObj, capacity.weeks);
+    const holiday = monthData.holidays[day.dateStr];
+    const type = holiday ? 'Public holiday' : (day.isWeekend ? 'Weekend' : 'Working day');
+    const notes = [];
+    if (holiday) notes.push(holiday.label);
+
+    const perResource = resources.map(resource => {
+      const result = computeResourceDay(capacity.monthKey, resource.id, day.dateObj, weekNum);
+      if (result.status === 'leave') notes.push(`${resource.name}: leave (${result.label || 'Leave'})`);
+      else if (result.status === 'unbillable') notes.push(`${resource.name}: unbillable`);
+      else if (result.status === 'unassigned') notes.push(`${resource.name}: not assigned`);
+      return formatHours(result.hours);
+    });
+
+    rows.push([
+      day.dateStr,
+      day.dateObj.toLocaleDateString('en-US', { weekday: 'short' }),
+      weekNum,
+      type,
+      ...perResource,
+      formatHours(day.total),
+      notes.join('; ')
+    ]);
+  });
+
+  const resourceTotals = resources.map(resource =>
+    formatHours(Object.values(capacity.resourceWeekTotals[resource.id] || {}).reduce((sum, v) => sum + v, 0)));
+  rows.push(['Total', '', '', '', ...resourceTotals, formatHours(capacity.grandTotal), '']);
+
+  rows.push([]);
+  rows.push(['Weekly breakdown']);
+  rows.push(['Week', 'Dates', 'Planned hours']);
+  capacity.weeks.forEach((week, idx) => {
+    const inMonthDays = week.filter(d => d.getMonth() === currentMonth);
+    if (!inMonthDays.length) return;
+    rows.push([
+      `Week ${idx + 1}`,
+      `${formatShortDate(inMonthDays[0])} – ${formatShortDate(inMonthDays[inMonthDays.length - 1])}`,
+      formatHours(capacity.weekTotals[idx + 1] || 0)
+    ]);
+  });
+
+  rows.push([]);
+  rows.push(['Summary']);
+  rows.push(['Planned capacity', formatHours(capacity.grandTotal)]);
+  rows.push(['Target (exact)', formatHours(targetTotal)]);
+  rows.push(['Target (rounded to 10)', formatHours(Math.round(targetTotal / 10) * 10)]);
+  rows.push(['Surplus vs. exact target', formatHours(roundToQuarter(capacity.grandTotal - targetTotal))]);
+  rows.push(['Working days', capacity.workingDayCount]);
+  rows.push(['Public holidays', capacity.holidayCount]);
+  rows.push(['Leave instances', capacity.leaveInstanceCount]);
+  rows.push(['Unbillable instances', capacity.unbillableInstanceCount]);
+
+  return rows.map(row => row.map(csvCell).join(',')).join('\r\n');
+}
+
+document.getElementById('exportCsvBtn').addEventListener('click', () => {
+  // Leading BOM so Excel reads the en-dash and em-dash as UTF-8.
+  downloadFile(`resource-planner-${getCurrentMonthKey()}.csv`, '﻿' + buildMonthCsv(), 'text/csv;charset=utf-8');
+  showToast('CSV exported');
+});
+
+document.getElementById('clearMonthBtn').addEventListener('click', () => {
+  const monthKey = getCurrentMonthKey();
+  const label = formatMonthLabel(currentYear, currentMonth);
+  const confirmed = confirm(
+    `Clear all data for ${label}?\n\n` +
+    'Removes every billing override, fine-tune, leave and holiday for this month. ' +
+    'Your resources and other months are kept.'
+  );
+  if (!confirmed) return;
+  delete state.monthDataByKey[monthKey];
+  saveState();
+  renderAll();
+  showToast(`${label} cleared`);
 });
 
 /* =========================================================
@@ -1607,7 +2090,15 @@ function init() {
   initTheme();
   currentYear = today.getFullYear();
   currentMonth = today.getMonth();
+  let savedTab = null;
+  try { savedTab = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY); } catch (err) { /* storage optional */ }
+  setActiveTab(savedTab || 'resources');
   renderAll();
 }
+
+// Left open overnight, the "today" highlight and the bulk-adjust default date would go stale.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && refreshToday()) renderCalendarTab();
+});
 
 init();

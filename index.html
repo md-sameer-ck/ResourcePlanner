@@ -45,23 +45,27 @@
 
       <div class="layout">
         <nav class="tabrail" role="tablist" aria-label="Sections">
-          <button class="tab-btn active" data-tab="resources" role="tab" aria-selected="true">
+          <button class="tab-btn active" data-tab="resources" role="tab" id="tabbtn-resources"
+            aria-controls="tab-resources" aria-selected="true">
             <span class="tab-icon" aria-hidden="true">👤</span><span>Resources</span>
           </button>
-          <button class="tab-btn" data-tab="calendar" role="tab" aria-selected="false">
+          <button class="tab-btn" data-tab="calendar" role="tab" id="tabbtn-calendar" aria-controls="tab-calendar"
+            aria-selected="false" tabindex="-1">
             <span class="tab-icon" aria-hidden="true">🗓</span><span>Calendar</span>
           </button>
-          <button class="tab-btn" data-tab="leaves" role="tab" aria-selected="false">
+          <button class="tab-btn" data-tab="leaves" role="tab" id="tabbtn-leaves" aria-controls="tab-leaves"
+            aria-selected="false" tabindex="-1">
             <span class="tab-icon" aria-hidden="true">🏷</span><span>Leaves &amp; Holidays</span>
           </button>
-          <button class="tab-btn" data-tab="calc" role="tab" aria-selected="false">
+          <button class="tab-btn" data-tab="calc" role="tab" id="tabbtn-calc" aria-controls="tab-calc"
+            aria-selected="false" tabindex="-1">
             <span class="tab-icon" aria-hidden="true">Σ</span><span>Calculations</span>
           </button>
         </nav>
 
         <main class="content">
 
-          <section id="tab-resources" class="tab-panel active" role="tabpanel">
+          <section id="tab-resources" class="tab-panel active" role="tabpanel" aria-labelledby="tabbtn-resources">
             <div class="panel-header">
               <h2>Resources</h2>
               <p class="panel-sub">Add everyone on the project — including yourself. Set each person's default billing
@@ -71,6 +75,9 @@
             <form id="addResourceForm" class="inline-form">
               <input type="text" id="newResourceName" placeholder="Resource name, e.g. Sameer" required>
               <button type="submit" class="primary-btn">Add resource</button>
+              <button type="button" class="ghost-btn" id="copyPrevMonthBtn"
+                title="Copy billing defaults and targets from the previous month">Copy setup from previous
+                month</button>
             </form>
 
             <div id="resourceList" class="resource-list"></div>
@@ -78,7 +85,7 @@
             </p>
           </section>
 
-          <section id="tab-calendar" class="tab-panel" role="tabpanel">
+          <section id="tab-calendar" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-calendar">
             <div class="panel-header">
               <h2>Calendar</h2>
               <p class="panel-sub">Expected billable hours per day for <span id="calendarMonthLabel"
@@ -94,7 +101,7 @@
             <div id="calendarGrid" class="calendar-grid"></div>
           </section>
 
-          <section id="tab-leaves" class="tab-panel" role="tabpanel">
+          <section id="tab-leaves" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-leaves">
             <div class="panel-header">
               <h2>Leaves &amp; Holidays</h2>
               <p class="panel-sub">Track time off for <span id="leavesMonthLabel" class="month-chip"></span>. Leave
@@ -145,7 +152,7 @@
             </div>
           </section>
 
-          <section id="tab-calc" class="tab-panel" role="tabpanel">
+          <section id="tab-calc" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-calc">
             <div class="panel-header">
               <h2>Calculations</h2>
               <p class="panel-sub">Target vs. planned capacity for <span id="calcMonthLabel" class="month-chip"></span>.
@@ -166,6 +173,10 @@
                 <span class="readout-value" id="targetRoundedReadout">0</span>
               </div>
               <button type="button" class="primary-btn" id="bulkAdjustBtn">Adjust effort to hit target</button>
+              <button type="button" class="ghost-btn" id="exportCsvBtn"
+                title="Download this month's plan as a spreadsheet">Export CSV</button>
+              <button type="button" class="danger-btn" id="clearMonthBtn"
+                title="Delete every override, leave and holiday for this month">Clear month</button>
             </div>
 
             <div class="summary-cards" id="summaryCards"></div>
