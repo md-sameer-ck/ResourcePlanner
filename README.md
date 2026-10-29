@@ -6,7 +6,7 @@ No build step, no backend, no signup. Open `index.html` or deploy the folder as-
 
 ## Features
 
-- **Resources** — add/rename/remove team members. Each card shows that person's **planned hours for the month** and lets you set an **assigned start/end date** (leave either blank for indefinite — before/after that range the resource is excluded from totals and shown greyed, like a leave day). The month and week billing selects (Full 8h / Partial 4h / Inherit) also include an **Unbillable** option in the same dropdown, for a resource who's billable for only part of the month. **Copy setup from previous month** carries last month's targets and per-resource billing defaults forward, so a new month doesn't start from scratch.
+- **Resources** — add/rename/remove team members. Each card shows that person's **planned hours for the month** and lets you set an **assigned start/end date** (leave either blank for indefinite — before/after that range the resource is excluded from totals and shown greyed, like a leave day). Setting a start date resets every saved month from that date to the end date (or onward, if the end is blank) to the **Full day (8h)** month default, so a resource who was unbillable or partial before starting comes in fully billable. The month and week billing selects (Full 8h / Partial 4h / Inherit) also include an **Unbillable** option in the same dropdown, for a resource who's billable for only part of the month. **Copy setup from previous month** carries last month's targets and per-resource billing defaults forward, so a new month doesn't start from scratch.
 - **Calendar** — Monday–Sunday grid for the selected month. Out-of-month days are greyed and inert; weekends are greyed by default but still clickable (for logging weekend overtime). Today's cell has a red border. Each day shows total planned hours and a mini capacity bar.
 - **Day editor** (click any weekday or weekend) —
   - Mark the day a **public holiday** (zeroes everyone).
@@ -19,6 +19,7 @@ No build step, no backend, no signup. Open `index.html` or deploy the folder as-
 - **Dark / light theme toggle**, persisted, defaulting to your system preference.
 - **Export / Import** — download all data as JSON, or load a previously exported file back in (imported files are validated, and anything malformed is discarded rather than breaking the app).
 - **Export CSV** — the month as a spreadsheet: one row per day with a column per resource, a notes column naming each holiday/leave/unbillable day, plus weekly-breakdown and summary sections.
+- **Export PDF** — opens a one-page landscape billing report for the month in a new tab and brings up the print dialog (choose "Save as PDF"). It has a resource × day grid (hours per day, colour-coded full/partial, with leave, holiday, weekend and unbillable days marked), a per-resource summary of days and billable hours, and the month's holidays and leaves. It's stamped with when it was generated, so it works as a snapshot to send or keep as proof.
 - **Keyboard & screen readers** — the tab rail responds to arrow keys, calendar days are reachable by Tab and open with Enter/Space, and dialogs trap focus and close on Escape.
 
 ## Hosting

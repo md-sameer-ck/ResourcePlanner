@@ -369,6 +369,22 @@ function isResourceAssigned(resourceObj, dateStr) {
   return true;
 }
 
+/**
+ * Setting a start date makes the resource billable from then on: every saved month inside the
+ * assigned range (open-ended if no end date) goes back to the Full (8h) month default.
+ * Months with nothing saved already default to Full; week and day overrides are left alone.
+ */
+function resetAssignedMonthsToFull(resourceObj) {
+  const fromKey = resourceObj.startDate.slice(0, 7);
+  const toKey = resourceObj.endDate ? resourceObj.endDate.slice(0, 7) : null;
+  Object.keys(state.monthDataByKey).forEach(monthKey => {
+    const override = state.monthDataByKey[monthKey].resourceOverrides[resourceObj.id];
+    if (!override || monthKey < fromKey || (toKey && monthKey > toKey)) return;
+    override.month = 'full';
+    override.unbillableMonth = false;
+  });
+}
+
 /** True if the resource is marked unbillable for the whole month, or for this specific week. */
 function isResourceUnbillable(monthKey, resourceId, weekNum) {
   const override = getResourceOverride(monthKey, resourceId);
@@ -605,6 +621,10 @@ function renderResourcesTab() {
     startInput.setAttribute('aria-label', `${resource.name} start date`);
     startInput.addEventListener('change', () => {
       resource.startDate = startInput.value || null;
+      if (resource.startDate) {
+        resetAssignedMonthsToFull(resource);
+        monthSelect.value = override.unbillableMonth ? 'unbillable' : override.month;
+      }
       saveState();
       renderCalendarTab();
       renderCalcTab();
@@ -2046,6 +2066,179 @@ document.getElementById('exportCsvBtn').addEventListener('click', () => {
   // Leading BOM so Excel reads the en-dash and em-dash as UTF-8.
   downloadFile(`resource-planner-${getCurrentMonthKey()}.csv`, '﻿' + buildMonthCsv(), 'text/csv;charset=utf-8');
   showToast('CSV exported');
+});
+
+const REPORT_CSS = `
+@page { size: A4 landscape; margin: 10mm; }
+* { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { margin: 0; padding: 24px; font: 11px/1.45 Inter, sans-serif; color: #171C2C; background: #fff; }
+.toolbar { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+.toolbar button { font: 600 13px Inter, sans-serif; padding: 8px 16px; border: 0; border-radius: 8px; background: #4A46E8; color: #fff; cursor: pointer; }
+@media print { body { padding: 0; } .toolbar { display: none; } }
+header { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; border-bottom: 3px solid #4A46E8; padding-bottom: 10px; margin-bottom: 14px; }
+h1 { font: 700 22px 'Space Grotesk', sans-serif; margin: 0; }
+h2 { font: 600 13px 'Space Grotesk', sans-serif; margin: 18px 0 6px; }
+.muted { color: #5B6478; }
+.cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+.card { border: 1px solid #E1E5EC; border-radius: 8px; padding: 8px 10px; background: #F4F6FA; }
+.card .l { font-size: 9px; text-transform: uppercase; letter-spacing: .05em; color: #5B6478; }
+.card .v { font: 600 17px 'IBM Plex Mono', monospace; }
+.pos { color: #0B8A7C; } .neg { color: #C0294F; }
+table { border-collapse: collapse; width: 100%; }
+tr { break-inside: avoid; }
+th, td { border: 1px solid #E1E5EC; padding: 4px 6px; text-align: left; }
+thead th { background: #F4F6FA; color: #5B6478; font-weight: 600; }
+.num { text-align: right; font-family: 'IBM Plex Mono', monospace; }
+.grid { table-layout: fixed; }
+.grid th, .grid td { padding: 3px 0; text-align: center; font: 500 9px 'IBM Plex Mono', monospace; }
+.grid .name { text-align: left; padding: 3px 6px; font: 600 10px Inter, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid .we { background: #EEF0F4; color: #8B93A6; }
+.grid .hol { background: #E2E5EC; color: #5B6478; font-weight: 700; }
+.grid .f { background: #DEF7F1; color: #0B6E63; }
+.grid .p { background: #FBECD8; color: #9A5A12; }
+.grid .lv { background: #FCE3EA; color: #C0294F; font-weight: 700; }
+.grid .ub { color: #8B93A6; }
+.grid .tot { background: #ECEBFF; font-weight: 700; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; color: #5B6478; font-size: 10px; }
+.legend i { display: inline-block; min-width: 18px; padding: 1px 3px; margin-right: 5px; border-radius: 3px; text-align: center; font: 700 9px 'IBM Plex Mono', monospace; font-style: normal; }
+.split { display: grid; grid-template-columns: 1fr 2fr; gap: 16px; }
+footer { margin-top: 18px; padding-top: 8px; border-top: 1px solid #E1E5EC; color: #8B93A6; font-size: 9.5px; display: flex; justify-content: space-between; }
+`;
+
+/** Printable month report: per-resource daily billing grid, leaves and holidays — saved as PDF via the print dialog. */
+function buildMonthReportHtml() {
+  const capacity = computeMonthCapacity(currentYear, currentMonth);
+  const monthData = getMonthData(capacity.monthKey);
+  const monthLabel = formatMonthLabel(currentYear, currentMonth);
+  const resources = state.resourceList.filter(r => isResourceActiveInMonth(r, currentYear, currentMonth));
+  const targetTotal = roundToQuarter(Number(monthData.target.baseHours || 0) + Number(monthData.target.additionalHours || 0));
+  const surplus = roundToQuarter(capacity.grandTotal - targetTotal);
+  const longDate = d => d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+
+  const headCells = capacity.orderedDates.map(day => {
+    const cls = day.isHoliday ? 'hol' : (day.isWeekend ? 'we' : '');
+    const title = day.isHoliday ? ` title="${escapeHtml(monthData.holidays[day.dateStr].label)}"` : '';
+    return `<th class="${cls}"${title}>${day.dateObj.getDate()}<br>${day.dateObj.toLocaleDateString('en-US', { weekday: 'narrow' })}</th>`;
+  }).join('');
+
+  const leaveGroups = new Map(); // "resourceId|label" -> { resource, label, dates[] }
+  const summaryRows = [];
+  const gridRows = resources.map(resource => {
+    const counts = { full: 0, partial: 0, leave: 0, holiday: 0, unbillable: 0 };
+    let total = 0;
+    const cells = capacity.orderedDates.map(day => {
+      const weekNum = getWeekNumberForDate(day.dateObj, capacity.weeks);
+      const result = computeResourceDay(capacity.monthKey, resource.id, day.dateObj, weekNum);
+      total += result.hours;
+      if (result.status === 'working') {
+        counts[result.billingType]++;
+        return `<td class="${result.billingType === 'full' ? 'f' : 'p'}">${formatHours(result.hours)}</td>`;
+      }
+      if (result.status === 'leave') {
+        counts.leave++;
+        const key = `${resource.id}|${result.label}`;
+        if (!leaveGroups.has(key)) leaveGroups.set(key, { resource, label: result.label, dates: [] });
+        leaveGroups.get(key).dates.push(day.dateObj);
+        return '<td class="lv">L</td>';
+      }
+      if (result.status === 'holiday') {
+        if (!day.isWeekend) counts.holiday++;
+        return '<td class="hol">H</td>';
+      }
+      if (result.status === 'unbillable' && !day.isWeekend) counts.unbillable++;
+      if (day.isWeekend) return '<td class="we"></td>';
+      return result.status === 'unbillable' ? '<td class="ub">U</td>' : '<td class="ub">–</td>';
+    }).join('');
+
+    const assigned = resource.startDate || resource.endDate
+      ? `${resource.startDate || '…'} → ${resource.endDate || 'ongoing'}` : 'Ongoing';
+    summaryRows.push(`<tr>
+      <td><span class="dot" style="background:${getResourceColor(resource.id)}"></span>${escapeHtml(resource.name)}</td>
+      <td>${assigned}</td>
+      <td class="num">${counts.full}</td><td class="num">${counts.partial}</td>
+      <td class="num">${counts.leave}</td><td class="num">${counts.holiday}</td><td class="num">${counts.unbillable}</td>
+      <td class="num"><strong>${formatHours(total)}h</strong></td>
+    </tr>`);
+    return `<tr><td class="name">${escapeHtml(resource.name)}</td>${cells}<td class="tot">${formatHours(total)}</td></tr>`;
+  }).join('');
+
+  const dayTotalCells = capacity.orderedDates.map(day =>
+    `<td class="${day.isHoliday ? 'hol' : (day.isWeekend ? 'we' : 'tot')}">${day.total ? formatHours(day.total) : ''}</td>`).join('');
+
+  const holidayRows = capacity.orderedDates.filter(d => d.isHoliday).map(d =>
+    `<tr><td>${longDate(d.dateObj)}</td><td>${escapeHtml(monthData.holidays[d.dateStr].label)}</td></tr>`).join('');
+
+  const leaveRows = Array.from(leaveGroups.values()).map(g =>
+    `<tr><td><span class="dot" style="background:${getResourceColor(g.resource.id)}"></span>${escapeHtml(g.resource.name)}</td>
+      <td>${escapeHtml(g.label || 'Leave')}</td><td>${g.dates.map(longDate).join(' · ')}</td><td class="num">${g.dates.length}</td></tr>`).join('');
+
+  const cards = [
+    ['Billable hours', formatHours(capacity.grandTotal), ''],
+    ['Target', formatHours(targetTotal), ''],
+    ['Vs. target', (surplus >= 0 ? '+' : '') + formatHours(surplus), surplus >= 0 ? 'pos' : 'neg'],
+    ['Working days', capacity.workingDayCount, ''],
+    ['Public holidays', capacity.holidayCount, ''],
+    ['Leave days', capacity.leaveInstanceCount, '']
+  ].map(([l, v, cls]) => `<div class="card"><div class="l">${l}</div><div class="v ${cls}">${v}</div></div>`).join('');
+
+  const generatedAt = new Date().toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<title>Resource billing - ${monthLabel}</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<style>${REPORT_CSS}</style></head><body>
+<div class="toolbar"><button type="button" onclick="print()">Print / Save as PDF</button></div>
+<header>
+  <div><h1>Resource billing — ${monthLabel}</h1><div class="muted">Planned billable hours per resource, per day</div></div>
+  <div class="muted">Generated ${generatedAt}</div>
+</header>
+<div class="cards">${cards}</div>
+
+<h2>Daily billing by resource (hours)</h2>
+<table class="grid">
+  <colgroup><col style="width:34mm">${capacity.orderedDates.map(() => '<col>').join('')}<col style="width:14mm"></colgroup>
+  <thead><tr><th class="name">Resource</th>${headCells}<th class="tot">Total</th></tr></thead>
+  <tbody>${gridRows || `<tr><td class="name" colspan="${capacity.orderedDates.length + 2}">No resources assigned this month.</td></tr>`}</tbody>
+  <tfoot><tr><td class="name">Daily total</td>${dayTotalCells}<td class="tot">${formatHours(capacity.grandTotal)}</td></tr></tfoot>
+</table>
+<div class="legend">
+  <span><i style="background:#DEF7F1;color:#0B6E63">8</i>Full day</span>
+  <span><i style="background:#FBECD8;color:#9A5A12">4</i>Partial day</span>
+  <span><i style="background:#FCE3EA;color:#C0294F">L</i>Leave</span>
+  <span><i style="background:#E2E5EC;color:#5B6478">H</i>Public holiday</span>
+  <span><i style="background:#EEF0F4">&nbsp;</i>Weekend</span>
+  <span><i style="color:#8B93A6">U</i>Unbillable</span>
+  <span><i style="color:#8B93A6">–</i>Not assigned</span>
+</div>
+
+<h2>Resource summary</h2>
+<table>
+  <thead><tr><th>Resource</th><th>Assigned</th><th class="num">Full days</th><th class="num">Partial days</th><th class="num">Leave days</th><th class="num">Holidays</th><th class="num">Unbillable days</th><th class="num">Billable hours</th></tr></thead>
+  <tbody>${summaryRows.join('')}</tbody>
+</table>
+
+<div class="split">
+  <div><h2>Public holidays</h2>
+    <table><thead><tr><th>Date</th><th>Holiday</th></tr></thead>
+    <tbody>${holidayRows || '<tr><td colspan="2" class="muted">None this month</td></tr>'}</tbody></table></div>
+  <div><h2>Leaves</h2>
+    <table><thead><tr><th>Resource</th><th>Type</th><th>Dates</th><th class="num">Days</th></tr></thead>
+    <tbody>${leaveRows || '<tr><td colspan="4" class="muted">None this month</td></tr>'}</tbody></table></div>
+</div>
+
+<footer><span>Resource Planner — ${monthLabel} billing snapshot</span><span>Generated ${generatedAt}</span></footer>
+<script>addEventListener('load', () => document.fonts.ready.then(() => setTimeout(print, 200)));</script>
+</body></html>`;
+}
+
+document.getElementById('exportPdfBtn').addEventListener('click', () => {
+  // Opened as its own page so it stays around as a snapshot after the print dialog closes.
+  const url = URL.createObjectURL(new Blob([buildMonthReportHtml()], { type: 'text/html' }));
+  const win = window.open(url, '_blank');
+  if (!win) showToast('Allow pop-ups for this site to export the PDF');
+  else showToast('Choose "Save as PDF" in the print dialog');
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 });
 
 document.getElementById('clearMonthBtn').addEventListener('click', () => {
