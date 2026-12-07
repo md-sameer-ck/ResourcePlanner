@@ -2961,56 +2961,75 @@ th.dg-today .dg-day-btn {
   max-width: 660px;
 }
 
-/* ---------- Cloud sync: status dot on the topbar button, repeated in the dialog ---------- */
+/* ---------- Passcode screen ---------- */
 
-[data-cloud] {
-  --cloud-dot: transparent;
+.lock-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--brand-gradient);
 }
 
-[data-cloud="synced"] {
-  --cloud-dot: #22C55E;
+.lock-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 380px;
+  padding: 28px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
 }
 
-[data-cloud="saving"],
-[data-cloud="offline"],
-[data-cloud="conflict"] {
-  --cloud-dot: #F59E0B;
+.lock-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  background: var(--brand-gradient);
+  color: #fff;
 }
 
-[data-cloud="error"] {
-  --cloud-dot: #EF4444;
+.lock-card h2 {
+  margin: 4px 0 0;
+  font-size: 20px;
 }
 
-.cloud-btn {
-  position: relative;
+.lock-sub {
+  margin: 0;
+  color: var(--ink-soft);
 }
 
-.cloud-btn::after {
-  content: '';
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--cloud-dot);
+.lock-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
 }
 
-.cloud-state {
+.lock-field input,
+.lock-card .primary-btn {
+  width: 100%;
+}
+
+.lock-card .field-error {
+  margin: 0;
+}
+
+.lock-remember {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0;
-  font-weight: 600;
-}
-
-.cloud-state::before {
-  content: '';
-  flex: none;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--cloud-dot);
+  font-size: 13px;
+  color: var(--ink-soft);
 }
 
 .cloud-compare {

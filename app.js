@@ -21,7 +21,7 @@ function isSafeId(value) {
 }
 const TARGET_ROUNDING_STEPS = [1, 5, 10, 25, 50, 100];
 
-/** Team-wide preferences, edited from the Settings dialog and saved (and exported) with the data. */
+/** Team-wide preferences, edited from the Settings dialog and saved with the data. */
 const DEFAULT_SETTINGS = Object.freeze({
   fullDayHours: 8,
   partialDayPercent: 50,
@@ -113,7 +113,7 @@ function writeLocal() {
     console.error('Failed to save data.', err);
     if (!storageWarningShown) {
       storageWarningShown = true;
-      showToast('Could not save to this browser — export your data to keep it.');
+      showToast('Could not save to this browser — changes still go to the cloud.');
     }
   }
 }
@@ -122,23 +122,19 @@ function writeLocal() {
    Local-first: every change is saved in this browser at once, then sent to the team
    database (Turso, through netlify/functions/state.mjs on the same site) a moment later.
    Each save names the cloud revision it was based on; if someone else saved in between,
-   the function refuses it and the user picks which copy to keep, so neither is lost silently. */
+   the function refuses it and the user picks which copy to keep, so neither is lost silently.
+   Sync is always on. When the site sets PASSCODE, the plan opens only after the passcode
+   screen accepts it (the server checks it; it is never in this source). */
 
 const CLOUD_STORAGE_KEY = 'capacityLedgerCloud';
+const PASSCODE_STORAGE_KEY = 'capacityLedgerPasscode';
 const CLOUD_URL = '/api/state';
 const CLOUD_PUSH_DELAY = 1500;
-const CLOUD_LABELS = {
-  off: 'Not connected',
-  synced: 'Saved to the cloud',
-  saving: 'Saving…',
-  offline: "Can't reach the cloud — changes are kept here and sent when it's back",
-  conflict: 'Someone else saved too — choose which copy to keep',
-  error: 'The access key was rejected — disconnect and connect again'
-};
 
-/** key: shared access key; revision: the cloud copy this browser last matched; pending: unsent changes. */
+/** revision: the cloud copy this browser last matched; pending: changes the cloud doesn't have yet. */
 const cloud = loadCloud();
-let cloudStatus = cloud.key ? 'synced' : 'off';
+let passcode = loadPasscode();
+let cloudStatus = 'synced';
 let cloudTimer = null;
 let cloudBusy = false;
 let cloudAgain = false;
@@ -147,31 +143,42 @@ let cloudEdits = 0; // bumped by every local save; a push only clears `pending` 
 function loadCloud() {
   try {
     const saved = JSON.parse(localStorage.getItem(CLOUD_STORAGE_KEY));
-    if (saved && typeof saved.key === 'string' && saved.key) {
-      return { key: saved.key, revision: Number.isInteger(saved.revision) ? saved.revision : 0, pending: !!saved.pending };
+    if (saved && typeof saved === 'object') {
+      return { revision: Number.isInteger(saved.revision) ? saved.revision : 0, pending: !!saved.pending };
     }
-  } catch (err) { /* treat as not connected */ }
-  return { key: '', revision: 0, pending: false };
+  } catch (err) { /* first visit */ }
+  // First visit: anything already in this browser counts as unsent until it matches the cloud.
+  return { revision: 0, pending: hasLocalData() };
+}
+
+function loadPasscode() {
+  try {
+    return localStorage.getItem(PASSCODE_STORAGE_KEY) || sessionStorage.getItem(PASSCODE_STORAGE_KEY) || '';
+  } catch (err) {
+    return '';
+  }
+}
+
+/** Kept for this tab only, unless the person ticks "Remember on this device". */
+function storePasscode(value, remember) {
+  passcode = value;
+  try {
+    localStorage.removeItem(PASSCODE_STORAGE_KEY);
+    sessionStorage.removeItem(PASSCODE_STORAGE_KEY);
+    if (value) (remember ? localStorage : sessionStorage).setItem(PASSCODE_STORAGE_KEY, value);
+  } catch (err) { /* asked again next visit */ }
 }
 
 function storeCloud() {
-  try {
-    if (cloud.key) localStorage.setItem(CLOUD_STORAGE_KEY, JSON.stringify(cloud));
-    else localStorage.removeItem(CLOUD_STORAGE_KEY);
-  } catch (err) { /* sync still works for this session */ }
+  try { localStorage.setItem(CLOUD_STORAGE_KEY, JSON.stringify(cloud)); } catch (err) { /* sync still works for this session */ }
 }
 
+/** synced | saving | offline | conflict | locked. Sync runs quietly; only trouble is shown. */
 function setCloudStatus(status) {
-  cloudStatus = status;
-  const btn = document.getElementById('cloudBtn');
-  btn.dataset.cloud = status;
-  btn.title = `Cloud sync: ${CLOUD_LABELS[status]}`;
-  btn.setAttribute('aria-label', btn.title);
-  const line = document.getElementById('cloudStatusText');
-  if (line) {
-    line.dataset.cloud = status;
-    line.textContent = CLOUD_LABELS[status];
+  if (status === 'offline' && cloudStatus !== 'offline') {
+    showToast("Can't reach the cloud. Changes are kept here and sent when it's back.");
   }
+  cloudStatus = status;
 }
 
 async function cloudFetch(method, body, keepalive = false) {
@@ -179,18 +186,17 @@ async function cloudFetch(method, body, keepalive = false) {
     method,
     keepalive,
     cache: 'no-store',
-    headers: { Authorization: `Bearer ${cloud.key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { ...(passcode ? { Authorization: `Bearer ${passcode}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined
   });
   return { status: res.status, data: await res.json().catch(() => ({})) };
 }
 
 function scheduleCloudPush() {
-  if (!cloud.key) return;
   cloudEdits++;
   cloud.pending = true;
   storeCloud();
-  if (cloudStatus === 'error') return; // don't keep sending a rejected key
+  if (cloudStatus === 'locked') return; // sent once the passcode is entered
   setCloudStatus('saving');
   clearTimeout(cloudTimer);
   cloudTimer = setTimeout(pushToCloud, CLOUD_PUSH_DELAY);
@@ -199,7 +205,7 @@ function scheduleCloudPush() {
 async function pushToCloud(keepalive = false) {
   clearTimeout(cloudTimer);
   cloudTimer = null;
-  if (!cloud.key || !cloud.pending) return;
+  if (!cloud.pending) return;
   if (cloudBusy) { cloudAgain = true; return; }
   cloudBusy = true;
   const sent = cloudEdits;
@@ -229,14 +235,32 @@ async function pushToCloud(keepalive = false) {
 function handleCloudFailure(status) {
   if (status === 409) setCloudStatus('conflict');
   else if (status === 401) {
-    setCloudStatus('error');
-    showToast('The cloud access key was rejected. Open Cloud sync to reconnect.');
+    const hadPasscode = !!passcode;
+    storePasscode('', false);
+    setCloudStatus('locked');
+    // Already showing (e.g. the startup check): leave it alone so a message the user just got stays.
+    if (document.getElementById('lockScreen').hidden) showLockScreen(hadPasscode ? 'The passcode has changed. Enter the new one.' : '');
   } else setCloudStatus('offline');
+}
+
+function showLockScreen(message) {
+  if (!document.getElementById('modalRoot').hidden) closeModal();
+  document.getElementById('app').inert = true;
+  document.getElementById('lockScreen').hidden = false;
+  const error = document.getElementById('lockError');
+  error.textContent = message || '';
+  error.hidden = !message;
+  document.getElementById('lockInput').focus();
+}
+
+function hideLockScreen() {
+  document.getElementById('lockScreen').hidden = true;
+  document.getElementById('app').inert = false;
 }
 
 /** Brings this browser up to date. Waits while a dialog is open so it never swaps data mid-edit. */
 async function pullFromCloud() {
-  if (!cloud.key || cloudBusy || !document.getElementById('modalRoot').hidden) return;
+  if (cloudBusy || !document.getElementById('modalRoot').hidden) return;
   let res;
   try {
     res = await cloudFetch('GET');
@@ -245,6 +269,7 @@ async function pullFromCloud() {
     return;
   }
   if (res.status !== 200) { handleCloudFailure(res.status); return; }
+  hideLockScreen(); // a site without PASSCODE opens straight away
   reconcileWithCloud(res.data);
 }
 
@@ -266,6 +291,7 @@ function reconcileWithCloud(remote) {
     is dropped, since undoing to a snapshot from before the update would quietly overwrite it. */
 function applyCloudCopy(remote, undoLabel) {
   const changed = !sameData(remote.state);
+  const replacedSomething = hasLocalData(); // a first visit just loads the plan, nothing to announce
   if (changed && undoLabel) pushUndo(undoLabel);
   else if (changed) undoStack.length = 0;
   state = normalizeState(remote.state);
@@ -277,7 +303,8 @@ function applyCloudCopy(remote, undoLabel) {
   if (!changed) return;
   renderAll();
   renderUndoButton();
-  showToast(undoLabel ? 'Loaded the cloud copy' : 'Updated with the latest changes from the cloud', undoLabel ? UNDO_TOAST : undefined);
+  if (undoLabel) showToast('Loaded the cloud copy', UNDO_TOAST);
+  else if (replacedSomething) showToast('Updated with the latest changes from the cloud');
 }
 
 /** JSON with sorted keys, where an empty object counts as absent: the database keeps no empty rows. */
@@ -4250,7 +4277,7 @@ function openSettingsModal() {
   card.setAttribute('aria-labelledby', 'settingsTitle');
   card.innerHTML = `
     <h3 id="settingsTitle">Settings</h3>
-    <p class="modal-sub">Saved with your data and included in exports. Undo reverts a save.</p>
+    <p class="modal-sub">Saved with the plan, so everyone sees the same settings. Undo reverts a save.</p>
     <form id="settingsForm" class="settings-form" novalidate>
       <fieldset class="settings-group">
         <legend>Target · ${monthLabel}</legend>
@@ -4448,91 +4475,6 @@ document.getElementById('calcSettingsBtn').addEventListener('click', openSetting
    CLOUD SYNC DIALOGS
    ========================================================= */
 
-function openCloudDialog() {
-  prepareModal();
-  const card = document.createElement('div');
-  card.className = 'modal-card';
-  if (cloud.key) {
-    card.innerHTML = `
-      <h3>Cloud sync</h3>
-      <p class="modal-sub">Changes save in this browser first, then to the team database a moment later. Everyone with the access key works on the same plan.</p>
-      <p class="cloud-state" id="cloudStatusText"></p>
-      <div class="modal-actions">
-        <button type="button" class="ghost-btn push-left" id="cloudDisconnect">Disconnect this browser</button>
-        <button type="button" class="ghost-btn" id="cloudClose">Close</button>
-        <button type="button" class="primary-btn" id="cloudSyncNow">Sync now</button>
-      </div>`;
-    card.querySelector('#cloudSyncNow').addEventListener('click', () => {
-      closeModal();
-      if (cloudStatus === 'error') { showToast('Disconnect and connect again with the current access key.'); return; }
-      if (cloud.pending) pushToCloud();
-      else pullFromCloud();
-    });
-    card.querySelector('#cloudDisconnect').addEventListener('click', () => {
-      if (cloud.pending && !confirm('This browser has changes the cloud does not have yet. Disconnect anyway? They stay in this browser.')) return;
-      clearTimeout(cloudTimer);
-      Object.assign(cloud, { key: '', revision: 0, pending: false });
-      storeCloud();
-      closeModal();
-      setCloudStatus('off');
-      showToast('Disconnected. Your data stays in this browser.');
-    });
-  } else {
-    card.innerHTML = `
-      <h3>Cloud sync</h3>
-      <p class="modal-sub">Keep this plan in the team database, so it is the same on every computer. Ask the planner's owner for the access key.</p>
-      <form class="stacked-form" id="cloudForm" novalidate>
-        <label>Access key
-          <input type="password" id="cloudKey" autocomplete="off" spellcheck="false" aria-describedby="cloudError">
-        </label>
-        <p class="field-error" id="cloudError" role="alert" hidden></p>
-        <div class="modal-actions">
-          <button type="button" class="ghost-btn" id="cloudClose">Cancel</button>
-          <button type="submit" class="primary-btn" id="cloudConnect">Connect</button>
-        </div>
-      </form>`;
-    const input = card.querySelector('#cloudKey');
-    const error = card.querySelector('#cloudError');
-    const button = card.querySelector('#cloudConnect');
-    const fail = message => {
-      cloud.key = '';
-      error.textContent = message;
-      error.hidden = false;
-      input.setAttribute('aria-invalid', 'true');
-      button.disabled = false;
-      button.textContent = 'Connect';
-      input.focus();
-    };
-    card.querySelector('#cloudForm').addEventListener('submit', async e => {
-      e.preventDefault();
-      if (!input.value.trim()) { fail('Enter the access key.'); return; }
-      cloud.key = input.value.trim();
-      button.disabled = true;
-      button.textContent = 'Connecting…';
-      let res;
-      try {
-        res = await cloudFetch('GET');
-      } catch (err) {
-        fail("Can't reach the cloud. Check your connection and try again.");
-        return;
-      }
-      if (res.status === 401) { fail("That key wasn't accepted."); return; }
-      if (res.status !== 200) { fail('The cloud is having trouble right now. Try again in a minute.'); return; }
-      cloud.revision = 0;
-      cloud.pending = hasLocalData(); // this browser's data counts as unsent until it matches the cloud
-      storeCloud();
-      closeModal();
-      setCloudStatus('saving');
-      showToast('Connected to cloud sync');
-      reconcileWithCloud(res.data);
-    });
-  }
-  card.querySelector('#cloudClose').addEventListener('click', closeModal);
-  mountModal(card);
-  setCloudStatus(cloudStatus); // fills the status line
-  card.querySelector('#cloudKey')?.focus();
-}
-
 function cloudSummary(data, when) {
   const months = Object.keys(JSON.parse(serializeState(undefined, normalizeState(data))).monthDataByKey).length;
   return `${pluralize(data.resourceList.length, 'person', 'people')}, ${pluralize(months, 'month')} planned${when ? ` · saved ${when}` : ''}`;
@@ -4637,7 +4579,7 @@ document.getElementById('monthPicker').addEventListener('change', e => {
 });
 
 /* =========================================================
-   IMPORT / EXPORT
+   DOWNLOADS (CSV report)
    ========================================================= */
 
 /** Firefox ignores a click on a detached anchor, and revoking the URL synchronously can
@@ -4656,43 +4598,6 @@ function downloadFile(filename, content, mimeType) {
     URL.revokeObjectURL(url);
   }, 0);
 }
-
-document.getElementById('exportBtn').addEventListener('click', () => {
-  downloadFile(`resource-planner-${getCurrentMonthKey()}.json`, serializeState(2), 'application/json');
-});
-
-document.getElementById('importBtn').addEventListener('click', () => {
-  document.getElementById('importFileInput').click();
-});
-document.getElementById('importFileInput').addEventListener('change', e => {
-  const file = e.target.files[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    try {
-      const parsed = JSON.parse(reader.result);
-      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.resourceList) || !parsed.monthDataByKey) {
-        throw new Error('Unrecognized file format');
-      }
-      const normalized = normalizeState(parsed); // discard anything malformed before it reaches the UI
-      const monthCount = Object.keys(normalized.monthDataByKey).length;
-      if (confirm(`This replaces all current data with the imported file (${normalized.resourceList.length} resource(s), ${monthCount} month(s)). Continue?`)) {
-        state = normalized;
-        saveState();
-        renderAll();
-        showToast('Data imported');
-      }
-    } catch (err) {
-      alert('Could not import this file: ' + err.message);
-    }
-    e.target.value = '';
-  };
-  reader.onerror = () => {
-    alert('Could not read this file.');
-    e.target.value = '';
-  };
-  reader.readAsText(file);
-});
 
 /* =========================================================
    MONTH TOOLS: COPY SETUP, CSV EXPORT, CLEAR MONTH
@@ -5116,7 +5021,40 @@ document.getElementById('themeToggleBtn').addEventListener('click', () => {
 });
 
 document.getElementById('undoBtn').addEventListener('click', undoLast);
-document.getElementById('cloudBtn').addEventListener('click', openCloudDialog);
+
+document.getElementById('lockForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const input = document.getElementById('lockInput');
+  const button = document.getElementById('lockSubmit');
+  const error = document.getElementById('lockError');
+  const fail = message => {
+    error.textContent = message;
+    error.hidden = false;
+    input.setAttribute('aria-invalid', 'true');
+    input.focus();
+  };
+  const value = input.value.trim();
+  if (!value) { fail('Enter the passcode.'); return; }
+  passcode = value;
+  button.disabled = true;
+  button.textContent = 'Checking…';
+  let res = null;
+  try { res = await cloudFetch('GET'); } catch (err) { /* reported below */ }
+  button.disabled = false;
+  button.textContent = 'Open';
+  if (!res || res.status !== 200) {
+    passcode = '';
+    fail(!res ? "Can't reach the server. Check your connection and try again."
+      : res.status === 401 ? "That passcode isn't right." : 'The server is having trouble. Try again in a minute.');
+    return;
+  }
+  storePasscode(value, document.getElementById('lockRemember').checked);
+  input.value = '';
+  input.removeAttribute('aria-invalid');
+  error.hidden = true;
+  hideLockScreen();
+  reconcileWithCloud(res.data);
+});
 window.addEventListener('online', pullFromCloud);
 
 // Ctrl/⌘+Z undoes the last amendment — but never steals the browser's own undo inside a field.
@@ -5137,7 +5075,7 @@ function init() {
   setActiveTab(savedTab || 'resources');
   renderAll();
   renderUndoButton();
-  setCloudStatus(cloudStatus);
+  if (!passcode) showLockScreen('');
   pullFromCloud();
 }
 

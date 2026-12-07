@@ -1,13 +1,15 @@
 // GET  /api/state  -> { revision, updatedAt, state }
 // PUT  /api/state  <- { baseRevision, state } -> { revision, updatedAt } | 409 if someone saved first
 //
-// Holds the Turso credentials so the browser never sees them. Callers need the shared
-// access key (APP_KEY) as "Authorization: Bearer <key>".
+// Holds the Turso credentials so the browser never sees them.
 //
 // Environment variables (Netlify -> Site configuration -> Environment variables):
 //   TURSO_DATABASE_URL  libsql://<db>-<org>.<region>.turso.io
 //   TURSO_AUTH_TOKEN    from `turso db tokens create <db>`
-//   APP_KEY             the access key people type into the app's Cloud sync dialog
+//   PASSCODE            the team passcode the app's lock screen asks for. Callers send it as
+//                       "Authorization: Bearer <passcode>". Unset, the plan is open to anyone.
+//
+// A script can fake the Origin header; the passcode is the real lock.
 
 import { createClient } from '@libsql/client/web';
 import { timingSafeEqual } from 'node:crypto';
@@ -22,19 +24,19 @@ function db() {
 }
 
 function keyMatches(header) {
-  const expected = Buffer.from(process.env.APP_KEY || '');
+  const expected = Buffer.from(process.env.PASSCODE || '');
+  if (!expected.length) return true; // no PASSCODE: the plan is open to anyone with the link
   const given = Buffer.from((header || '').replace(/^Bearer\s+/i, ''));
-  return expected.length > 0 && given.length === expected.length && timingSafeEqual(given, expected);
+  return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
 export default async function handler(req) {
   const reply = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 
   // The app is served from this same site, so a browser request from any other site is refused.
-  // (A script can fake Origin; the access key is the real lock.)
   const origin = req.headers.get('origin');
   if (origin && origin !== new URL(req.url).origin) return reply({ error: 'Origin not allowed' }, 403);
-  if (!keyMatches(req.headers.get('authorization'))) return reply({ error: 'Wrong or missing access key' }, 401);
+  if (!keyMatches(req.headers.get('authorization'))) return reply({ error: 'Wrong or missing passcode' }, 401);
 
   try {
     if (req.method === 'GET') return reply(await readState(db()));

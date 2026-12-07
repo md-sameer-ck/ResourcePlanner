@@ -25,11 +25,10 @@ No build step, no backend, no signup. Open `index.html` or deploy the folder as-
   - **Weekly summary** — person × week hours with leave-day badges, team totals, the target pace per week and the difference.
 - **Amend a person** — from the People table or a name in the grid: pick a date range (or a quick range: whole month, from today, a week) and set billing (Full / Partial / back to default), scale effort by a %, mark leave, remove leave, or reset day overrides and fine-tunes. A live preview shows days changed, that person's and the team's new totals, and the result vs. target before you apply.
 - **"Adjust effort to hit target"** — pick a start date and drag an effort % slider (0.25h steps on a full day; 3.125% at 8h) to preview and apply a uniform hours adjustment across every resource for every remaining working day in the month, e.g. to close a gap discovered mid-month.
-- **Settings** (gear icon) — this month's target; default target and rounding step for new months; full-day hours and the partial day as a % of it; the effort slider's min and max %; the utilization goal; and optional billing rates (currency symbol, a default hourly rate, and per-person rates). Settings are saved with your data and travel with exports.
+- **Settings** (gear icon) — this month's target; default target and rounding step for new months; full-day hours and the partial day as a % of it; the effort slider's min and max %; the utilization goal; and optional billing rates (currency symbol, a default hourly rate, and per-person rates). Settings are saved with the plan, so everyone sees the same ones.
 - **Undo** — every change (day edits, amendments, bulk adjust, leave and holiday changes, target and settings changes, clear month, remove resource) can be undone from the toolbar, the toast that follows it, or Ctrl/⌘ + Z. Undo history lasts until the page is reloaded.
 - **Clear month** — wipe every override, fine-tune, leave and holiday for the month you're viewing. The month's targets, your resources and all other months are kept.
 - **Dark / light theme toggle**, persisted, defaulting to your system preference.
-- **Export / Import** — download all data as JSON, or load a previously exported file back in (imported files are validated, and anything malformed is discarded rather than breaking the app).
 - **Export CSV** — the month as a spreadsheet: one row per day with a column per resource, people working, people on leave, leave hours lost and a notes column naming each holiday/leave/unbillable day; then a per-person section (days, leave, utilization, target, variance and, with rates, value), a weekly breakdown and a summary. Cells that start with `=`, `+`, `-` or `@` (and aren't numbers) are prefixed with `'` so spreadsheets don't run them as formulas.
 - **Export PDF** — opens a one-page landscape billing report for the month in a new tab and brings up the print dialog (choose "Save as PDF"). It has a resource × day grid (hours per day, colour-coded full/partial, with leave, holiday, weekend and unbillable days marked), a per-resource summary (days, leave days and hours lost, weekend overtime, utilization, billable hours, target and variance, and value when rates are set), and the month's holidays and leaves. It's stamped with when it was generated, so it works as a snapshot to send or keep as proof.
 - **Keyboard & screen readers** — the tab rail responds to arrow keys, calendar days take arrow keys and open with Enter/Space, dialogs are labelled, trap focus and close on Escape, and focus returns to the control you were on after a save re-renders the page.
@@ -40,34 +39,27 @@ The app is served by Netlify at **https://ckresourceplanner.netlify.app**, from 
 
 Cloud sync is one function, `netlify/functions/state.mjs`, at `/api/state` on the same site. It holds the Turso credentials, so the browser never sees them, and it refuses browser requests from any other site. `netlify/functions/lib/store.mjs` maps the app's JSON to the tables in `netlify/schema.sql` and back. Its one dependency, `@libsql/client`, is installed from `package.json` during the deploy.
 
-The function reads three environment variables, set under Netlify → Site configuration → Environment variables:
+The function reads its settings from environment variables, set under Netlify → Site configuration → Environment variables:
 
 | Variable | Value |
 | --- | --- |
 | `TURSO_DATABASE_URL` | `libsql://resource-planner-md-sameer-ck.aws-eu-west-1.turso.io` |
 | `TURSO_AUTH_TOKEN` | from `turso db tokens create resource-planner` |
-| `APP_KEY` | the access key people type into the app's Cloud sync dialog |
+| `PASSCODE` | the team passcode. The app opens on a passcode screen, and the server checks the passcode on every request. Without it set, anyone who opens the site can view and change the plan. |
 
-To change the access key, set a new `APP_KEY` and redeploy. Every connected browser then asks for the new key. `netlify dev` runs the site and the function locally, but against the real database.
+After changing a variable, redeploy (Deploys → Trigger deploy) so the function picks it up.
+
+`netlify dev` runs the site and the function locally, but against the real database.
 
 ## Data & storage
 
-All data is stored in the browser's `localStorage` (key `capacityLedgerState_v1`), scoped per month. Months you've only looked at aren't saved. The page also loads its fonts from Google Fonts.
+The plan is kept in a Turso database, so everyone who opens https://ckresourceplanner.netlify.app with the passcode works on the same plan. The passcode is kept for the browser tab; tick **Remember on this device** to skip the screen next time. Each browser also keeps a copy in `localStorage` (key `capacityLedgerState_v1`), so the app opens instantly and keeps working offline. Months you've only looked at aren't saved. The page also loads its fonts from Google Fonts.
 
-**Without cloud sync** nothing is sent to a server, so:
-
-- Data is per-browser, per-device. Opening the app on another machine or browser starts empty.
-- Clearing site data/cookies for the deployed domain will erase your data.
-- Use **Export data** regularly to back up, and **Import data** to move data between devices or browsers.
-
-**With cloud sync** (the cloud button in the top bar, then the access key) the plan is also kept in a Turso database, so every browser with the key works on the same plan:
-
-- Every change is saved in the browser at once and sent to the cloud about a second later. The dot on the cloud button shows the state: green when saved, amber while saving, offline or waiting for a choice, red when the key is rejected.
+- Every change is saved in the browser at once and sent to the cloud about a second later. Sync runs quietly; the app only speaks up when it can't reach the cloud or the passcode has changed.
 - Offline, changes stay in the browser and are sent when the connection is back.
 - The app picks up other people's changes when it opens and whenever you come back to its tab.
 - If someone else saved after this browser last synced, and this browser has changes too, the app asks which copy to keep. Nothing is merged or overwritten silently. Loading the cloud copy can be undone.
-- Importing a file replaces the cloud copy too.
-- The access key is stored in this browser (`capacityLedgerCloud`) until you choose **Disconnect this browser**. Disconnecting keeps your data in the browser.
+- Sync state is stored in this browser under `capacityLedgerCloud`, and a remembered passcode under `capacityLedgerPasscode`.
 
 Theme preference is stored separately under `capacityLedgerTheme`.
 
