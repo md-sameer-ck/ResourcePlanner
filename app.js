@@ -960,6 +960,7 @@ function kpiHtml(c) {
       <div class="kpi-value">${escapeHtml(c.value)}${c.unit ? `<small>${escapeHtml(c.unit)}</small>` : ''}</div>
       ${c.meter != null ? meterHtml(c.meter, c.meterGoal, c.meterLabel) : ''}
       <div class="kpi-sub">${escapeHtml(c.sub)}</div>
+      ${c.action || ''}
     </div>`;
 }
 
@@ -1133,8 +1134,6 @@ function renderResourcesTab() {
 
   const hasPeople = state.resourceList.length > 0;
   document.getElementById('resourceEmptyState').hidden = hasPeople;
-  document.getElementById('resourceSummary').hidden = !hasPeople;
-  if (hasPeople) renderResourceSummary(ctx);
 
   const query = resourceFilter.trim().toLowerCase();
   let people = state.resourceList.filter(r => !query || r.name.toLowerCase().includes(query));
@@ -1156,45 +1155,6 @@ function renderResourcesTab() {
   const listEl = document.getElementById('resourceList');
   listEl.innerHTML = '';
   people.forEach(resource => listEl.appendChild(buildResourceCard(resource, ctx)));
-}
-
-function renderResourceSummary({ monthData, capacity, matrix, stats, team, goal, monthStartStr, monthEndStr }) {
-  const targetTotal = getTargetTotal(monthData);
-  const grand = capacity.grandTotal;
-  const attain = targetTotal > 0 ? grand / targetTotal : null;
-  const people = matrix.resources.length;
-  const joining = matrix.resources.filter(r => r.startDate && r.startDate > monthStartStr).length;
-  const leaving = matrix.resources.filter(r => r.endDate && r.endDate < monthEndStr).length;
-  const notAssigned = state.resourceList.length - people;
-  const onLeave = Array.from(stats.values()).filter(s => s.leaveDays > 0).length;
-  const util = team.utilization;
-  const movement = [];
-  if (joining) movement.push(`${joining} joining`);
-  if (leaving) movement.push(`${leaving} rolling off`);
-  if (notAssigned) movement.push(`${notAssigned} not assigned`);
-
-  const cards = [
-    {
-      label: 'People this month', value: String(people), unit: people === 1 ? 'person' : 'people', accent: 'var(--brand)',
-      sub: movement.join(' · ') || (people ? 'Everyone is on the project all month' : 'No one is assigned this month')
-    },
-    {
-      label: 'Planned hours', value: formatHours(grand), unit: 'h', accent: 'var(--brand-2)',
-      meter: attain, meterLabel: attain == null ? 'No target set' : `${Math.round(attain * 100)}% of the ${formatHours(targetTotal)}h target`,
-      sub: people ? `Avg ${formatAvg(grand / people)}h per person` : 'Nothing planned'
-    },
-    {
-      label: 'Team utilization', value: util == null ? '—' : String(Math.round(util * 100)), unit: util == null ? '' : '%',
-      accent: 'var(--full)', meter: util, meterGoal: goal / 100,
-      pill: util == null ? null : (util * 100 >= goal ? { text: 'Goal met', tone: 'pos' } : { text: `Goal ${goal}%`, tone: 'warn' }),
-      sub: `${formatHours(team.billableHours)}h of ${formatHours(team.maxHours)}h available`
-    },
-    {
-      label: 'Leave', value: String(team.leaveDays), unit: team.leaveDays === 1 ? 'day' : 'days', accent: 'var(--leave)',
-      sub: team.leaveDays ? `${formatHours(team.leaveHours)}h of billing lost · ${pluralize(onLeave, 'person', 'people')}` : 'No leave booked'
-    }
-  ];
-  document.getElementById('resourceSummary').innerHTML = cards.map(kpiHtml).join('');
 }
 
 function resourceBadges(resource, override, active, ctx) {
@@ -1636,7 +1596,6 @@ function renderCalendarTab() {
   select.value = calendarPerson;
   const personRow = calendarPerson === 'team' ? null : matrix.byId.get(calendarPerson);
 
-  renderCalendarSummary({ capacity, matrix, targetTotal, personRow, monthData });
   renderCalendarLegend(personRow);
 
   const tabDate = calendarFocusDate && calendarFocusDate >= firstStr && calendarFocusDate <= lastStr
@@ -1786,37 +1745,6 @@ function buildCalendarWeekCell(weekNum, { capacity, days, pace, personRow }) {
     ${leaveDays ? `<div class="cal-meta">${pluralize(leaveDays, personRow ? 'day' : 'person-day')} on leave</div>` : ''}`;
   cell.setAttribute('aria-label', `Week ${weekNum}: ${formatHours(hours)} hours${leaveDays ? `, ${leaveDays} leave days` : ''}`);
   return cell;
-}
-
-function renderCalendarSummary({ capacity, matrix, targetTotal, personRow, monthData }) {
-  const items = [];
-  if (personRow) {
-    const s = summarizeRow(personRow, capacity, null);
-    const targets = getResourceTargets(monthData);
-    const target = typeof targets[personRow.resource.id] === 'number' ? targets[personRow.resource.id] : null;
-    items.push({ label: 'Planned', value: `${formatHours(s.billableHours)}h`, sub: `of ${formatHours(s.maxHours)}h available` });
-    items.push({ label: 'Days worked', value: `${s.workedDays} / ${s.availableDays}`, sub: `${s.fullDays} full · ${s.partialDays} partial` });
-    items.push({ label: 'Leave', value: `${s.leaveDays}d`, sub: s.leaveDays ? `${formatHours(s.leaveHours)}h lost` : 'None booked' });
-    items.push({ label: 'Utilization', value: s.utilization == null ? '—' : `${Math.round(s.utilization * 100)}%`, sub: `Goal ${getSettings().utilizationGoal}%` });
-    if (target != null) {
-      const v = roundToQuarter(s.billableHours - target);
-      items.push({ label: 'Target', value: `${formatHours(target)}h`, sub: `${formatSigned(v)}h plan vs target`, tone: v >= 0 ? 'pos' : 'neg' });
-    }
-    if (s.otHours) items.push({ label: 'Weekend', value: `${formatHours(s.otHours)}h`, sub: pluralize(s.otDays, 'day') });
-  } else {
-    const team = sumStats(matrix.rows.map(row => summarizeRow(row, capacity, null)));
-    const gap = roundToQuarter(capacity.grandTotal - targetTotal);
-    items.push({ label: 'Planned', value: `${formatHours(capacity.grandTotal)}h`, sub: `Target ${formatHours(targetTotal)}h` });
-    items.push({ label: 'Gap to target', value: `${formatSigned(gap)}h`, sub: gap >= 0 ? 'On target' : 'Short', tone: gap >= 0 ? 'pos' : 'neg' });
-    items.push({ label: 'Working days', value: String(capacity.workingDayCount), sub: pluralize(capacity.holidayCount, 'public holiday') });
-    items.push({ label: 'Leave', value: pluralize(team.leaveDays, 'day'), sub: team.leaveDays ? `${formatHours(team.leaveHours)}h lost` : 'None booked' });
-  }
-  document.getElementById('calendarSummary').innerHTML = items.map(it => `
-    <div class="stat${it.tone ? ' tone-' + it.tone : ''}">
-      <span class="stat-label">${escapeHtml(it.label)}</span>
-      <span class="stat-value">${escapeHtml(it.value)}</span>
-      <span class="stat-sub">${escapeHtml(it.sub)}</span>
-    </div>`).join('');
 }
 
 function renderCalendarLegend(personRow) {
@@ -2052,8 +1980,7 @@ function openDayModal(dateObj) {
     extraWrap.hidden = !leaveToggle.checked;
     const leaveLabelInput = document.createElement('input');
     leaveLabelInput.type = 'text';
-    leaveLabelInput.placeholder = 'Leave label (required, e.g. Sick leave)';
-    leaveLabelInput.required = true;
+    leaveLabelInput.placeholder = 'Type (optional), e.g. Sick leave';
     leaveLabelInput.value = leaveEntry ? leaveEntry.label : '';
     leaveLabelInput.setAttribute('aria-label', `${resource.name} leave label`);
     const leaveColorInput = document.createElement('input');
@@ -2179,16 +2106,6 @@ function openDayModal(dateObj) {
 }
 
 function saveDayModal({ monthKey, dateStr, holidayCheckbox, holidayLabelInput, rowControls }) {
-  if (!holidayCheckbox.checked) {
-    for (const rc of rowControls) {
-      if (rc.isUnbillable || !rc.leaveToggle) continue;
-      if (rc.leaveToggle.checked && !rc.leaveLabelInput.value.trim()) {
-        rc.leaveLabelInput.focus();
-        showToast(`Add a leave label for ${rc.resource.name}`);
-        return;
-      }
-    }
-  }
 
   pushUndo(`Edit ${formatShortDate(new Date(dateStr + 'T00:00:00'))}`);
   const monthData = getMonthData(monthKey);
@@ -3219,18 +3136,8 @@ function renderCalcTab() {
   const matrix = buildDayMatrix(capacity);
   const days = summarizeDays(matrix, capacity);
 
-  const baseInput = document.getElementById('baseTargetInput');
-  const additionalInput = document.getElementById('additionalTargetInput');
-  // Don't rewrite a field the user is typing in — it used to fight the caret and made the
-  // field impossible to clear before entering a new number.
-  if (document.activeElement !== baseInput) baseInput.value = monthData.target.baseHours;
-  if (document.activeElement !== additionalInput) additionalInput.value = monthData.target.additionalHours;
-
   const targetTotal = getTargetTotal(monthData);
   const targetRounded = roundTarget(targetTotal);
-  document.getElementById('targetTotalReadout').textContent = formatHours(targetTotal);
-  document.getElementById('targetRoundingLabel').textContent = `to nearest ${getSettings().targetRoundingStep}h`;
-  document.getElementById('targetRoundedReadout').textContent = formatHours(targetRounded);
 
   const pace = computePace(capacity, targetTotal);
   const monthStats = new Map(matrix.rows.map(row => [row.resource.id, summarizeRow(row, capacity, null)]));
@@ -3267,49 +3174,40 @@ function meterHtml(value, goal, label) {
 function renderKpis({ monthKey, capacity, matrix, pace, team, monthStats, targetTotal, targetRounded }) {
   const grand = capacity.grandTotal;
   const surplus = roundToQuarter(grand - targetTotal);
-  const surplusRounded = roundToQuarter(grand - targetRounded);
   const attain = targetTotal > 0 ? grand / targetTotal : null;
   const goal = getSettings().utilizationGoal;
   const util = team.utilization;
-  const peopleOnLeave = Array.from(monthStats.values()).filter(s => s.leaveDays > 0).length;
   const unbillablePeople = matrix.resources.filter(r => getResourceOverride(monthKey, r.id).unbillableMonth).length;
   const avgPerDay = capacity.workingDayCount ? team.weekdayHours / capacity.workingDayCount : 0;
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const rounding = targetRounded !== targetTotal ? ` · rounds to ${formatHours(targetRounded)}h` : '';
 
+  // Each figure has one home: leave lives on the Leaves tab (and in the capacity bar below),
+  // per-person figures on the Resources cards.
   const cards = [
     {
-      label: 'Planned billable hours', value: formatHours(grand), unit: 'h', accent: 'var(--brand)',
-      meter: attain, meterLabel: attain == null ? 'No target set' : `${Math.round(attain * 100)}% of target`,
-      sub: `Target ${formatHours(targetTotal)}h · rounded ${formatHours(targetRounded)}h`
-    },
-    {
-      label: 'Gap to target', value: formatSigned(surplus), unit: 'h', tone: surplus >= 0 ? 'pos' : 'neg',
-      pill: surplus >= 0 ? { text: 'On target', tone: 'pos' } : { text: 'Short', tone: 'neg' },
-      sub: `Vs. rounded target: ${formatSigned(surplusRounded)}h`
+      label: 'Planned vs target', value: formatHours(grand), unit: 'h', accent: 'var(--brand)',
+      pill: targetTotal > 0 ? { text: surplus === 0 ? 'On target' : `${formatSigned(surplus)}h ${surplus > 0 ? 'over' : 'short'}`, tone: surplus >= 0 ? 'pos' : 'neg' } : null,
+      meter: attain, meterLabel: attain == null ? 'No target set' : `${Math.round(attain * 100)}% of the ${formatHours(targetTotal)}h target${rounding}`,
+      sub: `Base ${formatHours(getMonthData(monthKey).target.baseHours)}h + additional ${formatHours(getMonthData(monthKey).target.additionalHours)}h`,
+      action: '<button type="button" class="link-btn kpi-action" data-edit-target>Edit target</button>'
     },
     {
       label: 'Team utilization', value: util == null ? '—' : String(Math.round(util * 100)), unit: util == null ? '' : '%',
       accent: 'var(--full)', meter: util, meterGoal: goal / 100,
       pill: util == null ? null : (util * 100 >= goal ? { text: `Goal ${goal}% met`, tone: 'pos' } : { text: `Goal ${goal}%`, tone: 'warn' }),
       sub: `${formatHours(team.billableHours)}h of ${formatHours(team.maxHours)}h available`
-    },
-    {
-      label: 'Leave taken', value: String(team.leaveDays), unit: team.leaveDays === 1 ? 'day' : 'days', accent: 'var(--leave)',
-      sub: `${formatHours(team.leaveHours)}h of billing lost · ${plural(peopleOnLeave, 'person', 'people')}`
-    },
-    {
-      label: 'Avg team hours / working day', value: formatAvg(avgPerDay), unit: 'h',
-      sub: `Target pace ${formatAvg(pace.avgTarget)}h/day over ${plural(capacity.workingDayCount, 'day', 'days')}`
     }
   ];
 
+  const paceLine = `Avg ${formatAvg(avgPerDay)}h/day vs target pace ${formatAvg(pace.avgTarget)}h/day`;
   if (pace.status === 'current') {
     const t = pace.toDate;
-    const diff = roundToQuarter(t.planned - t.target);
+    const diff = toQuarterHour(t.planned - t.target); // "-1h", not "-1.091h"
     const needPerDay = t.remainingWorking ? Math.max(0, targetTotal - t.planned) / t.remainingWorking : 0;
     const planPerDay = t.remainingWorking ? t.plannedRest / t.remainingWorking : 0;
     cards.push({
-      label: `Planned to date · ${formatShortDate(today)}`, value: formatHours(t.planned), unit: 'h',
+      label: `Pace · to ${formatShortDate(today)}`, value: formatHours(t.planned), unit: 'h',
       pill: { text: `${formatSigned(diff)}h vs pace`, tone: diff >= 0 ? 'pos' : 'neg' },
       sub: t.remainingWorking
         ? `Rest of month needs ${formatAvg(needPerDay)}h/day; planned ${formatAvg(planPerDay)}h/day`
@@ -3319,19 +3217,25 @@ function renderKpis({ monthKey, capacity, matrix, pace, team, monthStats, target
     cards.push({
       label: 'Month status', value: 'Closed',
       pill: surplus >= 0 ? { text: 'Target met', tone: 'pos' } : { text: 'Target missed', tone: 'neg' },
-      sub: `${formatHours(grand)}h planned across the month`
+      sub: paceLine
     });
   } else {
     const daysUntil = Math.round((capacity.orderedDates[0].dateObj - today) / 86400000);
     cards.push({
-      label: 'Month status', value: 'Upcoming', pill: { text: 'Plan only', tone: 'neutral' },
-      sub: `Starts in ${plural(daysUntil, 'day', 'days')}`
+      label: 'Month status', value: 'Upcoming', pill: { text: `Starts in ${plural(daysUntil, 'day', 'days')}`, tone: 'neutral' },
+      sub: paceLine
     });
   }
 
+  const extras = [
+    plural(capacity.workingDayCount, 'working day', 'working days'),
+    plural(capacity.holidayCount, 'public holiday', 'public holidays')
+  ];
+  if (unbillablePeople) extras.push(`${unbillablePeople} unbillable`);
+  if (team.otHours) extras.push(`${formatHours(team.otHours)}h weekend`);
   cards.push({
-    label: 'Calendar', value: String(capacity.workingDayCount), unit: 'working days',
-    sub: `${plural(capacity.holidayCount, 'public holiday', 'public holidays')} · ${formatHours(team.otHours)}h weekend overtime`
+    label: 'Team & calendar', value: String(matrix.resources.length), unit: matrix.resources.length === 1 ? 'person' : 'people',
+    sub: extras.join(' · ')
   });
 
   if (hasRates()) {
@@ -3345,11 +3249,6 @@ function renderKpis({ monthKey, capacity, matrix, pace, team, monthStats, target
     cards.push({
       label: 'Billable value', value: formatMoney(value), accent: 'var(--brand-2)',
       sub: grand > 0 ? `Avg ${formatMoney(value / grand)}/h${unpriced ? ` · ${unpriced} without a rate` : ''}` : 'No hours planned'
-    });
-  } else {
-    cards.push({
-      label: 'Team', value: String(matrix.resources.length), unit: matrix.resources.length === 1 ? 'person' : 'people',
-      sub: `${unbillablePeople} unbillable this month · ${plural(team.unbillableDays, 'unbillable person-day', 'unbillable person-days')}`
     });
   }
 
@@ -3839,15 +3738,9 @@ function renderWeeklyMatrix({ capacity, matrix, pace }) {
 
 /* ---- Calculations tab events ---- */
 
-document.getElementById('baseTargetInput').addEventListener('input', e => {
-  getMonthData(getCurrentMonthKey()).target.baseHours = toNonNegativeNumber(e.target.value, 0);
-  saveState();
-  renderCalcTab();
-});
-document.getElementById('additionalTargetInput').addEventListener('input', e => {
-  getMonthData(getCurrentMonthKey()).target.additionalHours = toNonNegativeNumber(e.target.value, 0);
-  saveState();
-  renderCalcTab();
+// The target card's "Edit target" opens Settings, the one place the target is set.
+document.getElementById('summaryCards').addEventListener('click', e => {
+  if (e.target.closest('[data-edit-target]')) openSettingsModal();
 });
 
 document.getElementById('periodSelect').addEventListener('change', e => {
@@ -4112,7 +4005,7 @@ function openAmendModal(resourceId, presetRange, presetAction) {
           <p class="option-note" id="amendEffortNote"></p>
         </div>
         <div data-panel="leave" hidden>
-          <label>Leave label
+          <label>Type (optional)
             <input type="text" id="amendLeaveLabel" placeholder="e.g. Vacation, Sick leave" maxlength="60">
           </label>
           <div class="field-label">Tag colour</div>
@@ -4201,7 +4094,7 @@ function openAmendModal(resourceId, presetRange, presetAction) {
   function readOpts(action) {
     if (action === 'billing') return { billing: billingSelect.value };
     if (action === 'effort') return { percent: parseFloat(effortSlider.value) };
-    if (action === 'leave') return { label: leaveLabelInput.value.trim(), color: leaveColor };
+    if (action === 'leave') return { label: leaveLabelInput.value.trim() || 'Leave', color: leaveColor };
     return {};
   }
 
@@ -4214,11 +4107,6 @@ function openAmendModal(resourceId, presetRange, presetAction) {
 
     const { from, to } = normalizedRange();
     const opts = readOpts(action);
-    if (action === 'leave' && !opts.label) {
-      preview.innerHTML = '<div class="bulk-preview-row"><span>Add a leave label to preview the change.</span></div>';
-      applyBtn.disabled = true;
-      return;
-    }
     const sim = simulateAmendment(resource.id, from, to, action, opts);
     const personDiff = roundToQuarter(sim.person - before.person);
     const vsTarget = roundToQuarter(sim.team - targetTotal);
@@ -4246,7 +4134,6 @@ function openAmendModal(resourceId, presetRange, presetAction) {
   applyBtn.addEventListener('click', () => {
     const action = selectedAction();
     const opts = readOpts(action);
-    if (action === 'leave' && !opts.label) { leaveLabelInput.focus(); return; }
     const { from, to } = normalizedRange();
     pushUndo(`Amend ${resource.name}`);
     const affected = applyAmendment(resource, from, to, action, opts);
@@ -4468,7 +4355,6 @@ function openSettingsModal() {
   mountModal(card);
 }
 
-document.getElementById('settingsBtn').addEventListener('click', openSettingsModal);
 document.getElementById('calcSettingsBtn').addEventListener('click', openSettingsModal);
 
 /* =========================================================

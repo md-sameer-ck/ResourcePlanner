@@ -36,8 +36,6 @@
         <div class="header-actions">
           <button type="button" class="ghost-btn btn-with-icon" id="undoBtn" disabled
             title="Nothing to undo yet"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span>Undo</span></button>
-          <button type="button" class="icon-btn" id="settingsBtn" aria-label="Settings"
-            title="Settings: targets, day hours, effort range, utilization goal, rates"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button>
           <button type="button" class="icon-btn theme-toggle" id="themeToggleBtn"
             aria-label="Toggle dark mode"></button>
         </div>
@@ -78,8 +76,6 @@
                   title="Copy billing defaults and targets from the previous month"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg><span>Copy setup from last month</span></button>
               </div>
             </div>
-
-            <div class="kpi-grid" id="resourceSummary"></div>
 
             <div class="toolbar">
               <form id="addResourceForm" class="inline-form toolbar-form">
@@ -124,7 +120,6 @@
                 </label>
               </div>
             </div>
-            <div id="calendarSummary" class="stat-strip"></div>
             <div id="calendarLegend" class="calendar-legend"></div>
             <div id="calendarGrid" class="calendar-grid"></div>
             <p class="calendar-hint">Keyboard: arrow keys move between days, Enter opens one.</p>
@@ -182,9 +177,9 @@
                   </div>
                   <p class="field-error" id="leaveDateError" hidden></p>
                   <div class="chip-row" id="leaveQuick" aria-label="Quick ranges"></div>
-                  <label>Type
+                  <label>Type <span class="field-optional">(optional)</span>
                     <input type="text" id="leaveLabel" list="leaveLabelOptions" placeholder="e.g. Vacation, Sick leave"
-                      maxlength="60" required>
+                      maxlength="60">
                     <datalist id="leaveLabelOptions">
                       <option value="Vacation"></option>
                       <option value="Sick leave"></option>
@@ -248,22 +243,6 @@
                   title="Targets, day hours, effort range, utilization goal and rates"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>Settings</span></button>
                 <button type="button" class="danger-btn btn-with-icon" id="clearMonthBtn"
                   title="Delete every override, leave and holiday for this month"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg><span>Clear month</span></button>
-              </div>
-            </div>
-
-            <div class="target-form">
-              <label>Base target hours
-                <input type="number" id="baseTargetInput" min="0" step="1">
-              </label>
-              <span class="target-op" aria-hidden="true">+</span>
-              <label>Additional hours
-                <input type="number" id="additionalTargetInput" min="0" step="1">
-              </label>
-              <div class="target-readout">
-                <span class="readout-label">Target</span>
-                <span class="readout-value" id="targetTotalReadout">0</span>
-                <span class="readout-label" id="targetRoundingLabel">rounds to</span>
-                <span class="readout-value" id="targetRoundedReadout">0</span>
               </div>
             </div>
 
