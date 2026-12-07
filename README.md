@@ -13,22 +13,33 @@ No build step, no backend, no signup. Open `index.html` or deploy the folder as-
   - Per resource: a **leave toggle** (separate from the billing dropdown) that greys out that resource's name/slider for the day; a billing dropdown (Full/Partial/Inherit on weekdays, Weekend/Full/Partial on weekends); and a **fine-tune slider** to nudge that resource's hours in 0.25h (full-billed) or 0.125h (partial-billed) steps. New leave tags default to red (matching the calendar legend's leave dot) with a colour picker to override.
   - A master **"All resources"** slider at the top scales every resource's fine-tune slider together for that one day.
 - **Leaves & Holidays** — bulk-add a leave over a date range (weekends skipped automatically) with a label and colour tag; add/remove public holidays. A range may **span a month boundary** — each day is filed under its own month, and the list on this tab shows the days that fall in the month you're viewing.
-- **Calculations** — editable base + additional target hours (auto-rounds to nearest 10), summary cards (planned capacity, surplus vs. target, working days, holidays, leave/unbillable instances), a daily-hours bar chart with a dashed average-target line, a day-composition chart, a weekly breakdown table, and a resource × week matrix.
-- **"Adjust effort to hit target"** — pick a start date and drag an effort % slider (3.125% / 0.25h steps) to preview and apply a uniform hours adjustment across every resource for every remaining working day in the month, e.g. to close a gap discovered mid-month.
-- **Clear month** — wipe every override, fine-tune, leave and holiday for the month you're viewing, keeping your resources and all other months.
+- **Calculations (team dashboard)** — everything a manager needs for the month on one page:
+  - **Target** — base + additional hours, rounded to the step chosen in Settings (10h by default).
+  - **KPI cards** — planned hours vs. target with an attainment bar, gap to target, team utilization against a goal, leave days and the billing hours they cost, average team hours per working day, planned-to-date vs. pace (with the hours per day the rest of the month needs), working days / holidays / weekend overtime, and team size, or billable value when rates are set.
+  - **Where the capacity went** — one bar splitting every assigned weekday's full-day hours into billable, leave, public holidays, unbillable, and partial days & fine-tunes, plus weekend overtime on top.
+  - **Charts** — daily hours stacked by person with the hours lost to leave hatched on top and the average target pace as a line; and a pace chart of cumulative planned hours against the target line, with today marked.
+  - **People table** — per person: days worked of days available (full / partial split), leave days with hours lost and leave types, unbillable days, weekend overtime, billable hours (and net fine-tunes), average hours per day worked, utilization bar with the goal tick, an editable **monthly target** with variance, share of the team's hours and, with rates, billable value. Sortable by any column. A **Period** picker narrows it (and the day views) to month to date, rest of month or any single week; targets are then pro-rated by available days.
+  - **Person targets** — type them in, **Split target by capacity** (the month target shared by each person's billable days, after leave and unbillable days), or **Lock targets to plan** so later changes show up as variance.
+  - **Day by day** — **By person**: a person × day grid of hours, with leave, holidays, weekends, unbillable and fine-tuned days marked, and per-day rows for team hours, people working, people on leave and leave hours lost. **By day**: a ledger of each day's type, who's working, who's on leave, planned hours, leave hours lost, cumulative hours, target pace and how far ahead or behind pace it is. Click any day or cell to open the day editor.
+  - **Weekly summary** — person × week hours with leave-day badges, team totals, the target pace per week and the difference.
+- **Amend a person** — from the People table or a name in the grid: pick a date range (or a quick range: whole month, from today, a week) and set billing (Full / Partial / back to default), scale effort by a %, mark leave, remove leave, or reset day overrides and fine-tunes. A live preview shows days changed, that person's and the team's new totals, and the result vs. target before you apply.
+- **"Adjust effort to hit target"** — pick a start date and drag an effort % slider (0.25h steps on a full day; 3.125% at 8h) to preview and apply a uniform hours adjustment across every resource for every remaining working day in the month, e.g. to close a gap discovered mid-month.
+- **Settings** (gear icon) — this month's target; default target and rounding step for new months; full-day hours and the partial day as a % of it; the effort slider's min and max %; the utilization goal; and optional billing rates (currency symbol, a default hourly rate, and per-person rates). Settings are saved with your data and travel with exports.
+- **Undo** — every change (day edits, amendments, bulk adjust, leave and holiday changes, target and settings changes, clear month, remove resource) can be undone from the toolbar, the toast that follows it, or Ctrl/⌘ + Z. Undo history lasts until the page is reloaded.
+- **Clear month** — wipe every override, fine-tune, leave and holiday for the month you're viewing. The month's targets, your resources and all other months are kept.
 - **Dark / light theme toggle**, persisted, defaulting to your system preference.
 - **Export / Import** — download all data as JSON, or load a previously exported file back in (imported files are validated, and anything malformed is discarded rather than breaking the app).
-- **Export CSV** — the month as a spreadsheet: one row per day with a column per resource, a notes column naming each holiday/leave/unbillable day, plus weekly-breakdown and summary sections.
-- **Export PDF** — opens a one-page landscape billing report for the month in a new tab and brings up the print dialog (choose "Save as PDF"). It has a resource × day grid (hours per day, colour-coded full/partial, with leave, holiday, weekend and unbillable days marked), a per-resource summary of days and billable hours, and the month's holidays and leaves. It's stamped with when it was generated, so it works as a snapshot to send or keep as proof.
-- **Keyboard & screen readers** — the tab rail responds to arrow keys, calendar days are reachable by Tab and open with Enter/Space, and dialogs trap focus and close on Escape.
+- **Export CSV** — the month as a spreadsheet: one row per day with a column per resource, people working, people on leave, leave hours lost and a notes column naming each holiday/leave/unbillable day; then a per-person section (days, leave, utilization, target, variance and, with rates, value), a weekly breakdown and a summary. Cells that start with `=`, `+`, `-` or `@` (and aren't numbers) are prefixed with `'` so spreadsheets don't run them as formulas.
+- **Export PDF** — opens a one-page landscape billing report for the month in a new tab and brings up the print dialog (choose "Save as PDF"). It has a resource × day grid (hours per day, colour-coded full/partial, with leave, holiday, weekend and unbillable days marked), a per-resource summary (days, leave days and hours lost, weekend overtime, utilization, billable hours, target and variance, and value when rates are set), and the month's holidays and leaves. It's stamped with when it was generated, so it works as a snapshot to send or keep as proof.
+- **Keyboard & screen readers** — the tab rail responds to arrow keys, calendar days are reachable by Tab and open with Enter/Space, dialogs are labelled, trap focus and close on Escape, and focus returns to the control you were on after a save re-renders the page.
 
 ## Hosting
 
-This is a static site: `index.html`, `style.css`, `app.js`. Push the folder to a GitHub repo and connect it to Netlify (or any static host) with no build command and the publish directory set to the repo root.
+This is a static site: `index.html`, `style.css`, `app.js`. Pushing to `main` deploys it to GitHub Pages through `.github/workflows/static.yml`. Any other static host works too, with no build command and the publish directory set to the repo root.
 
 ## Data & storage
 
-All data is stored in the browser's `localStorage` (key `capacityLedgerState_v1`), scoped per month. **Nothing is sent to a server** — this means:
+All data is stored in the browser's `localStorage` (key `capacityLedgerState_v1`), scoped per month. Months you've only looked at aren't saved. **Your data is never sent to a server** (the page does load its fonts from Google Fonts) — this means:
 
 - Data is per-browser, per-device. Opening the app on another machine or browser starts empty.
 - Clearing site data/cookies for the deployed domain will erase your data.
@@ -45,9 +56,16 @@ For each resource, on each day, in priority order:
 3. **Unbillable** (month- or week-level, set on the Resources tab) → 0h, shown as disabled/greyed.
 4. **Leave** (toggled per day, or bulk-added on the Leaves tab) → 0h.
 5. **Weekend** → 0h by default, unless a day-level Full/Partial override is set (for logging overtime).
-6. **Weekday** → resolved as **day override → week override → month default → Full (8h)**, i.e. the most specific setting wins.
+6. **Weekday** → resolved as **day override → week override → month default → Full**, i.e. the most specific setting wins.
 
-The resolved base (8h or 4h) is then adjusted by that day's fine-tune slider value (if any), clamped to a minimum of 0.
+The resolved base (a full day is 8h and a partial day 4h by default; both are set in Settings) is then adjusted by that day's fine-tune slider value (if any), clamped to a minimum of 0.
+
+### Dashboard terms
+
+- **Available days** — weekdays the person is assigned that aren't public holidays. Leave and unbillable days still count as available, so they lower utilization.
+- **Utilization** — billable hours ÷ (available days × full-day hours). Weekend overtime counts toward billable hours, so it can pass 100%.
+- **Leave hours lost** — for each weekday of leave, the hours that day would have billed (full or partial). Weekend leave costs nothing.
+- **Target pace** — the month target spread evenly over the working days (weekdays that aren't public holidays); weekends and holidays don't advance it.
 
 ## Browser support
 
@@ -57,6 +75,8 @@ Any evergreen browser (Chrome, Edge, Firefox, Safari). Uses native `<input type=
 
 - No multi-device sync (see Data & storage above).
 - The month/week/day override hierarchy and the "Adjust effort to hit target" tool both operate on the currently viewed month only.
-- "Adjust effort to hit target" never touches weekends — weekend overtime stays exactly as you logged it, and is carried through the projection unchanged.
-- "Copy setup from previous month" copies targets and month/week billing defaults only. Leaves, holidays and per-day fine-tunes are tied to specific dates, so they aren't copied.
+- "Adjust effort to hit target" and the Amend dialog never touch weekends or public holidays — weekend overtime stays exactly as you logged it, and is carried through the projection unchanged.
+- Changing full-day hours or the partial-day % in Settings re-prices every month at once, since days are stored as Full or Partial rather than as hours. Fine-tunes are stored in hours and don't scale.
+- Undo history is kept in memory only; reloading the page clears it.
+- "Copy setup from previous month" copies targets (team and per person) and month/week billing defaults only. Leaves, holidays and per-day fine-tunes are tied to specific dates, so they aren't copied.
 - Week numbers are positions in the current month's grid (week 1 = the week containing the 1st), not ISO week numbers.

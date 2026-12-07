@@ -15,8 +15,8 @@ permissions:
   pages: write
   id-token: write
 
-# Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
-# However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
+# Allow only one concurrent deployment. A newer push cancels any deployment still in progress,
+# so only the latest commit is published.
 concurrency:
   group: "pages"
   cancel-in-progress: true

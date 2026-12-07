@@ -20,7 +20,7 @@
 
       <header class="topbar">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true">⏱</span>
+          <span class="brand-mark" aria-hidden="true"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></span>
           <div class="brand-text">
             <h1>Resource Planner</h1>
             <p>Billable hours planning &amp; tracking</p>
@@ -29,14 +29,18 @@
 
         <div class="month-nav" role="group" aria-label="Month navigation">
           <button type="button" class="icon-btn" id="prevMonthBtn" aria-label="Previous month">&#8249;</button>
-          <input type="month" id="monthPicker" class="month-input">
+          <input type="month" id="monthPicker" class="month-input" aria-label="Month">
           <button type="button" class="icon-btn" id="nextMonthBtn" aria-label="Next month">&#8250;</button>
           <button type="button" class="ghost-btn" id="todayBtn">Today</button>
         </div>
 
         <div class="header-actions">
+          <button type="button" class="ghost-btn btn-with-icon" id="undoBtn" disabled
+            title="Nothing to undo yet"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg><span>Undo</span></button>
+          <button type="button" class="icon-btn" id="settingsBtn" aria-label="Settings"
+            title="Settings: targets, day hours, effort range, utilization goal, rates"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button>
           <button type="button" class="icon-btn theme-toggle" id="themeToggleBtn"
-            aria-label="Toggle dark mode">🌙</button>
+            aria-label="Toggle dark mode"></button>
           <button type="button" class="ghost-btn" id="exportBtn">Export data</button>
           <button type="button" class="ghost-btn" id="importBtn">Import data</button>
           <input type="file" id="importFileInput" accept="application/json" hidden>
@@ -47,19 +51,19 @@
         <nav class="tabrail" role="tablist" aria-label="Sections">
           <button class="tab-btn active" data-tab="resources" role="tab" id="tabbtn-resources"
             aria-controls="tab-resources" aria-selected="true">
-            <span class="tab-icon" aria-hidden="true">👤</span><span>Resources</span>
+            <span class="tab-icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span>Resources</span>
           </button>
           <button class="tab-btn" data-tab="calendar" role="tab" id="tabbtn-calendar" aria-controls="tab-calendar"
             aria-selected="false" tabindex="-1">
-            <span class="tab-icon" aria-hidden="true">🗓</span><span>Calendar</span>
+            <span class="tab-icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg></span><span>Calendar</span>
           </button>
           <button class="tab-btn" data-tab="leaves" role="tab" id="tabbtn-leaves" aria-controls="tab-leaves"
             aria-selected="false" tabindex="-1">
-            <span class="tab-icon" aria-hidden="true">🏷</span><span>Leaves &amp; Holidays</span>
+            <span class="tab-icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r="1"/></svg></span><span>Leaves &amp; Holidays</span>
           </button>
           <button class="tab-btn" data-tab="calc" role="tab" id="tabbtn-calc" aria-controls="tab-calc"
             aria-selected="false" tabindex="-1">
-            <span class="tab-icon" aria-hidden="true">Σ</span><span>Calculations</span>
+            <span class="tab-icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg></span><span>Calculations</span>
           </button>
         </nav>
 
@@ -73,7 +77,7 @@
             </div>
 
             <form id="addResourceForm" class="inline-form">
-              <input type="text" id="newResourceName" placeholder="Resource name, e.g. Sameer" required>
+              <input type="text" id="newResourceName" placeholder="Resource name, e.g. Sameer" aria-label="New resource name" required>
               <button type="submit" class="primary-btn">Add resource</button>
               <button type="button" class="ghost-btn push-right" id="copyPrevMonthBtn"
                 title="Copy billing defaults and targets from the previous month">Copy setup from previous
@@ -153,66 +157,124 @@
           </section>
 
           <section id="tab-calc" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-calc">
-            <div class="panel-header">
-              <h2>Calculations</h2>
-              <p class="panel-sub">Target vs. planned capacity for <span id="calcMonthLabel" class="month-chip"></span>.
-              </p>
+            <div class="panel-header panel-header-row">
+              <div>
+                <h2>Calculations</h2>
+                <p class="panel-sub">Team billing dashboard for <span id="calcMonthLabel" class="month-chip"></span>:
+                  hours, leave and pace per person and per day.</p>
+              </div>
+              <div class="calc-actions">
+                <button type="button" class="primary-btn btn-with-icon" id="bulkAdjustBtn"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg><span>Adjust effort to hit target</span></button>
+                <button type="button" class="soft-btn" id="exportCsvBtn"
+                  title="Download this month's plan as a spreadsheet"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h8"/><path d="M8 17h8"/><path d="M8 9h2"/></svg><span>CSV</span></button>
+                <button type="button" class="soft-btn" id="exportPdfBtn"
+                  title="Open a printable billing report for this month and save it as PDF"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/></svg><span>PDF</span></button>
+                <button type="button" class="soft-btn" id="calcSettingsBtn"
+                  title="Targets, day hours, effort range, utilization goal and rates"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>Settings</span></button>
+                <button type="button" class="danger-btn btn-with-icon" id="clearMonthBtn"
+                  title="Delete every override, leave and holiday for this month"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg><span>Clear month</span></button>
+              </div>
             </div>
 
             <div class="target-form">
               <label>Base target hours
                 <input type="number" id="baseTargetInput" min="0" step="1">
               </label>
+              <span class="target-op" aria-hidden="true">+</span>
               <label>Additional hours
                 <input type="number" id="additionalTargetInput" min="0" step="1">
               </label>
               <div class="target-readout">
                 <span class="readout-label">Target</span>
                 <span class="readout-value" id="targetTotalReadout">0</span>
-                <span class="readout-label">rounds to</span>
+                <span class="readout-label" id="targetRoundingLabel">rounds to</span>
                 <span class="readout-value" id="targetRoundedReadout">0</span>
               </div>
-              <button type="button" class="primary-btn" id="bulkAdjustBtn">Adjust effort to hit target</button>
-              <button type="button" class="ghost-btn" id="exportCsvBtn"
-                title="Download this month's plan as a spreadsheet">Export CSV</button>
-              <button type="button" class="ghost-btn" id="exportPdfBtn"
-                title="Open a printable billing report for this month and save it as PDF">Export PDF</button>
-              <button type="button" class="danger-btn" id="clearMonthBtn"
-                title="Delete every override, leave and holiday for this month">Clear month</button>
             </div>
 
-            <div class="summary-cards" id="summaryCards"></div>
+            <div class="kpi-grid" id="summaryCards"></div>
+
+            <div class="panel-card capacity-card">
+              <div class="card-head">
+                <h3>Where the capacity went</h3>
+                <span class="card-meta" id="capacityMeta"></span>
+              </div>
+              <div id="capacityBar" class="cap-bar" role="img"></div>
+              <div id="capacityLegend" class="cap-legend"></div>
+            </div>
 
             <div class="chart-grid">
               <div class="chart-card">
-                <h3 class="section-title tight">Daily hours trend</h3>
+                <div class="chart-head">
+                  <h3 class="section-title tight">Daily hours by person</h3>
+                  <div id="dailyLegend" class="chart-legend"></div>
+                </div>
                 <div id="dailyHoursChart" class="chart-surface"></div>
               </div>
               <div class="chart-card chart-card-narrow">
-                <h3 class="section-title tight">Day composition</h3>
-                <div id="compositionChart" class="chart-surface"></div>
+                <div class="chart-head">
+                  <h3 class="section-title tight">Pace vs. target</h3>
+                  <div class="chart-legend">
+                    <span><i class="swatch" style="background:var(--brand)"></i>Planned (cumulative)</span>
+                    <span><i class="swatch-line"></i>Target pace</span>
+                  </div>
+                </div>
+                <div id="burnupChart" class="chart-surface"></div>
               </div>
             </div>
 
-            <h3 class="section-title">Weekly breakdown</h3>
-            <table class="data-table" id="weeklyTable">
-              <thead>
-                <tr>
-                  <th>Week</th>
-                  <th>Dates</th>
-                  <th class="num">Planned hours</th>
-                </tr>
-              </thead>
-              <tbody></tbody>
-              <tfoot></tfoot>
-            </table>
+            <div class="section-bar">
+              <h3 class="section-title">People</h3>
+              <div class="section-tools">
+                <label class="field-inline">Period
+                  <select id="periodSelect"></select>
+                </label>
+                <span class="alloc-chip" id="targetAllocation"></span>
+                <button type="button" class="soft-btn btn-sm" id="splitTargetsBtn"
+                  title="Give each person a share of the month target in proportion to their available days">Split target by capacity</button>
+                <button type="button" class="soft-btn btn-sm" id="matchTargetsBtn"
+                  title="Set each person's target to their current planned hours, so later changes show as variance">Lock targets to plan</button>
+                <button type="button" class="soft-btn btn-sm" id="clearTargetsBtn">Clear targets</button>
+              </div>
+            </div>
+            <p class="section-hint" id="periodHint"></p>
+            <div class="table-scroll">
+              <table class="data-table people-table" id="peopleTable">
+                <thead></thead>
+                <tbody></tbody>
+                <tfoot></tfoot>
+              </table>
+            </div>
+            <p id="peopleEmptyState" class="empty-state" hidden>No one is assigned this month. Add people on the
+              Resources tab.</p>
 
-            <h3 class="section-title">Resource &times; week matrix</h3>
+            <div class="section-bar">
+              <h3 class="section-title">Day by day</h3>
+              <div class="segmented" role="group" aria-label="Day-by-day view">
+                <button type="button" data-view="person" aria-pressed="true">By person</button>
+                <button type="button" data-view="day" aria-pressed="false">By day</button>
+              </div>
+            </div>
+            <p class="section-hint">Click any day or cell to edit it. Click a name to amend that person over a date range.</p>
+            <div id="dayGridWrap" class="table-scroll">
+              <table class="day-grid" id="dayGrid">
+                <thead></thead>
+                <tbody></tbody>
+                <tfoot></tfoot>
+              </table>
+            </div>
+            <div id="dayLedgerWrap" class="table-scroll" hidden>
+              <table class="data-table ledger-table" id="dayLedger">
+                <thead></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <div class="calendar-legend grid-legend" id="dayGridLegend"></div>
+
+            <h3 class="section-title">Weekly summary</h3>
             <div class="table-scroll">
               <table class="data-table" id="matrixTable">
-                <thead>
-                  <tr></tr>
-                </thead>
+                <thead></thead>
                 <tbody></tbody>
                 <tfoot></tfoot>
               </table>
