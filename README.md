@@ -50,8 +50,6 @@ The function reads three environment variables, set under Netlify → Site confi
 
 To change the access key, set a new `APP_KEY` and redeploy. Every connected browser then asks for the new key. `netlify dev` runs the site and the function locally, but against the real database.
 
-The GitHub Pages workflow (`.github/workflows/static.yml`) still publishes a copy, but cloud sync only works on the Netlify site.
-
 ## Data & storage
 
 All data is stored in the browser's `localStorage` (key `capacityLedgerState_v1`), scoped per month. Months you've only looked at aren't saved. The page also loads its fonts from Google Fonts.
