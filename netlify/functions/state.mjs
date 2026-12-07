@@ -1,13 +1,15 @@
-// GET  /api/state  -> { revision, updatedAt, state }
+// GET  /api/state  -> { revision, updatedAt, state, canEdit }   open to anyone (read-only view)
 // PUT  /api/state  <- { baseRevision, state } -> { revision, updatedAt } | 409 if someone saved first
+//                     needs the passcode
 //
 // Holds the Turso credentials so the browser never sees them.
 //
 // Environment variables (Netlify -> Site configuration -> Environment variables):
 //   TURSO_DATABASE_URL  libsql://<db>-<org>.<region>.turso.io
 //   TURSO_AUTH_TOKEN    from `turso db tokens create <db>`
-//   PASSCODE            the team passcode the app's lock screen asks for. Callers send it as
-//                       "Authorization: Bearer <passcode>". Unset, the plan is open to anyone.
+//   PASSCODE            the team passcode that turns on editing. Callers send it as
+//                       "Authorization: Bearer <passcode>". Anyone can read the plan; only a
+//                       caller with the passcode can save. Unset, anyone can save.
 //
 // A script can fake the Origin header; the passcode is the real lock.
 
@@ -36,12 +38,16 @@ export default async function handler(req) {
   // The app is served from this same site, so a browser request from any other site is refused.
   const origin = req.headers.get('origin');
   if (origin && origin !== new URL(req.url).origin) return reply({ error: 'Origin not allowed' }, 403);
-  if (!keyMatches(req.headers.get('authorization'))) return reply({ error: 'Wrong or missing passcode' }, 401);
+  const authorization = req.headers.get('authorization');
+  const canEdit = keyMatches(authorization);
+  // A passcode that is sent but wrong is refused outright, so the app can check one before unlocking.
+  if (authorization && !canEdit) return reply({ error: 'Wrong passcode' }, 401);
 
   try {
     await ensureSchema(db());
-    if (req.method === 'GET') return reply(await readState(db()));
+    if (req.method === 'GET') return reply({ ...(await readState(db())), canEdit });
     if (req.method === 'PUT') {
+      if (!canEdit) return reply({ error: 'Enter the passcode to save changes' }, 401);
       const body = await req.json().catch(() => null);
       if (!body || !Number.isInteger(body.baseRevision) || !body.state || typeof body.state !== 'object') {
         return reply({ error: 'Expected { baseRevision, state }' }, 400);

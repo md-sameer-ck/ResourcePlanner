@@ -48,7 +48,7 @@ The function reads its settings from environment variables, set under Netlify �
 | --- | --- |
 | `TURSO_DATABASE_URL` | `libsql://resource-planner-md-sameer-ck.aws-eu-west-1.turso.io` |
 | `TURSO_AUTH_TOKEN` | from `turso db tokens create resource-planner` |
-| `PASSCODE` | the team passcode. The app opens on a passcode screen, and the server checks the passcode on every request. Without it set, anyone who opens the site can view and change the plan. |
+| `PASSCODE` | the team passcode for editing. Anyone with the link can read the plan; the server saves only when the request carries this passcode. Without it set, anyone who opens the site can view and change the plan. |
 
 After changing a variable, redeploy (Deploys → Trigger deploy) so the function picks it up.
 
@@ -56,7 +56,11 @@ After changing a variable, redeploy (Deploys → Trigger deploy) so the function
 
 ## Data & storage
 
-The plan is kept in a Turso database, so everyone who opens https://ckresourceplanner.netlify.app with the passcode works on the same plan. The passcode is kept for the browser tab; tick **Remember on this device** to skip the screen next time. Each browser also keeps a copy in `localStorage` (key `capacityLedgerState_v1`), so the app opens instantly and keeps working offline. Months you've only looked at aren't saved. The page also loads its fonts from Google Fonts.
+The plan is kept in a Turso database, so everyone who opens https://ckresourceplanner.netlify.app sees the same plan.
+
+**View only by default.** The app opens read-only for everyone. Changes can still be tried on screen, but nothing is saved, and a refresh brings back the shared plan. The **Edit** button (key icon, top right) asks for the team passcode; the server checks it, and only then does the app save. The passcode is kept for the browser tab; tick **Remember on this device** to open in edit mode next time. Press **Editing** to go back to view only. On the server, `GET /api/state` is open and reports `canEdit`; `PUT` needs the passcode, and a wrong passcode gets 401.
+
+In edit mode each browser also keeps a copy in `localStorage` (key `capacityLedgerState_v1`), so the app opens instantly and keeps working offline. Months you've only looked at aren't saved. The page also loads its fonts from Google Fonts.
 
 - Every change is saved in the browser at once and sent to the cloud about a second later. Sync runs quietly; the app only speaks up when it can't reach the cloud or the passcode has changed.
 - Offline, changes stay in the browser and are sent when the connection is back.

@@ -101,8 +101,16 @@ function serializeState(space, source = state) {
 }
 
 function saveState() {
+  // View only: the change stays on screen for this visit and is gone after a refresh.
+  if (!editMode) { noteViewerChange(); return; }
   writeLocal();
   scheduleCloudPush();
+}
+
+function noteViewerChange() {
+  if (viewerDirty) return;
+  viewerDirty = true;
+  renderBanner();
 }
 
 function writeLocal() {
@@ -119,12 +127,13 @@ function writeLocal() {
 }
 
 /* ---- Cloud sync ----
-   Local-first: every change is saved in this browser at once, then sent to the team
-   database (Turso, through netlify/functions/state.mjs on the same site) a moment later.
-   Each save names the cloud revision it was based on; if someone else saved in between,
-   the function refuses it and the user picks which copy to keep, so neither is lost silently.
-   Sync is always on. When the site sets PASSCODE, the plan opens only after the passcode
-   screen accepts it (the server checks it; it is never in this source). */
+   Anyone can open the plan and look around. Until the team passcode is entered (the key
+   button; the server checks it, it is never in this source) the app is view only: changes
+   show on screen but are never saved, here or in the cloud, and a refresh resets them.
+   In edit mode every change is saved in this browser at once, then sent to the team database
+   (Turso, through netlify/functions/state.mjs on the same site) a moment later. Each save names
+   the cloud revision it was based on; if someone else saved in between, the function refuses
+   it and the user picks which copy to keep, so neither is lost silently. */
 
 const CLOUD_STORAGE_KEY = 'capacityLedgerCloud';
 const PASSCODE_STORAGE_KEY = 'capacityLedgerPasscode';
@@ -139,6 +148,9 @@ let cloudTimer = null;
 let cloudBusy = false;
 let cloudAgain = false;
 let cloudEdits = 0; // bumped by every local save; a push only clears `pending` if nothing changed meanwhile
+let editMode = false;   // true once the server accepts the passcode (or the site has none)
+let viewerDirty = false; // view only, and something was changed on screen
+let modeChecked = false; // the server has answered once (avoids a "view only" flash for a remembered passcode)
 
 function loadCloud() {
   try {
@@ -173,7 +185,7 @@ function storeCloud() {
   try { localStorage.setItem(CLOUD_STORAGE_KEY, JSON.stringify(cloud)); } catch (err) { /* sync still works for this session */ }
 }
 
-/** synced | saving | offline | conflict | locked. Sync runs quietly; only trouble is shown. */
+/** synced | saving | offline | conflict. Sync runs quietly; only trouble is shown. */
 function setCloudStatus(status) {
   if (status === 'offline' && cloudStatus !== 'offline') {
     showToast("Can't reach the cloud. Changes are kept here and sent when it's back.");
@@ -196,7 +208,6 @@ function scheduleCloudPush() {
   cloudEdits++;
   cloud.pending = true;
   storeCloud();
-  if (cloudStatus === 'locked') return; // sent once the passcode is entered
   setCloudStatus('saving');
   clearTimeout(cloudTimer);
   cloudTimer = setTimeout(pushToCloud, CLOUD_PUSH_DELAY);
@@ -235,15 +246,27 @@ async function pushToCloud(keepalive = false) {
 function handleCloudFailure(status) {
   if (status === 409) setCloudStatus('conflict');
   else if (status === 401) {
-    const hadPasscode = !!passcode;
+    // The passcode was changed while editing. Unsent changes stay in this browser and go up
+    // once the new passcode is entered.
     storePasscode('', false);
-    setCloudStatus('locked');
-    // Already showing (e.g. the startup check): leave it alone so a message the user just got stays.
-    if (document.getElementById('lockScreen').hidden) showLockScreen(hadPasscode ? 'The passcode has changed. Enter the new one.' : '');
+    setEditMode(false);
+    setCloudStatus('synced');
+    showPasscodeDialog('The passcode has changed. Enter the new one to save your changes.');
   } else setCloudStatus('offline');
 }
 
-function showLockScreen(message) {
+function setEditMode(on) {
+  editMode = on;
+  const btn = document.getElementById('editKeyBtn');
+  btn.classList.toggle('is-editing', on);
+  btn.setAttribute('aria-pressed', String(on));
+  btn.querySelector('span').textContent = on ? 'Editing' : 'Edit';
+  btn.title = on ? 'Editing: changes are saved for everyone. Click to go back to view only on this device.'
+    : 'View only. Enter the passcode to make changes that are saved.';
+  renderBanner();
+}
+
+function showPasscodeDialog(message) {
   if (!document.getElementById('modalRoot').hidden) closeModal();
   document.getElementById('app').inert = true;
   document.getElementById('lockScreen').hidden = false;
@@ -253,14 +276,16 @@ function showLockScreen(message) {
   document.getElementById('lockInput').focus();
 }
 
-function hideLockScreen() {
+function hidePasscodeDialog() {
   document.getElementById('lockScreen').hidden = true;
   document.getElementById('app').inert = false;
+  document.getElementById('editKeyBtn').focus();
 }
 
-/** Brings this browser up to date. Waits while a dialog is open so it never swaps data mid-edit. */
+/** Brings this browser up to date. Waits while a dialog is open so it never swaps data mid-edit,
+    and leaves a view-only visitor's on-screen changes alone until they refresh. */
 async function pullFromCloud() {
-  if (cloudBusy || !document.getElementById('modalRoot').hidden) return;
+  if (cloudBusy || !document.getElementById('modalRoot').hidden || (!editMode && viewerDirty)) return;
   let res;
   try {
     res = await cloudFetch('GET');
@@ -268,9 +293,39 @@ async function pullFromCloud() {
     setCloudStatus('offline');
     return;
   }
+  if (res.status === 401 && passcode) {
+    // A remembered passcode that no longer works: carry on as a viewer.
+    storePasscode('', false);
+    showToast('The passcode has changed. You can view the plan; enter the new passcode to edit.');
+    pullFromCloud();
+    return;
+  }
   if (res.status !== 200) { handleCloudFailure(res.status); return; }
-  hideLockScreen(); // a site without PASSCODE opens straight away
-  reconcileWithCloud(res.data);
+  modeChecked = true;
+  if (res.data.canEdit !== editMode || !editMode) setEditMode(!!res.data.canEdit);
+  if (editMode) reconcileWithCloud(res.data);
+  else showCloudCopy(res.data);
+}
+
+/** View only: show the cloud copy without touching anything this browser has saved. */
+function showCloudCopy(remote) {
+  setCloudStatus('synced');
+  if (!remote.state || sameData(remote.state)) return;
+  state = normalizeState(remote.state);
+  undoStack.length = 0;
+  renderAll();
+  renderUndoButton();
+}
+
+/** Passcode accepted: drop any view-only changes and pick up this browser's saved copy, which may hold unsent edits. */
+function startEditing(remote) {
+  setEditMode(true);
+  if (viewerDirty) undoStack.length = 0;
+  viewerDirty = false;
+  state = loadState();
+  renderAll();
+  renderUndoButton();
+  reconcileWithCloud(remote);
 }
 
 function reconcileWithCloud(remote) {
@@ -977,24 +1032,28 @@ function toggleMonthLock() {
   showToast(locking ? `${label} closed` : `${label} reopened`, UNDO_TOAST);
 }
 
-/** One banner above every tab: a closed month, or a welcome for an empty plan. */
+/** Banners above every tab: view only, a closed month, or a welcome for an empty plan. */
 function renderBanner() {
   const el = document.getElementById('pageBanner');
   const label = formatMonthLabel(currentYear, currentMonth);
-  if (isMonthLocked()) {
-    el.className = 'page-banner is-locked';
-    el.innerHTML = `${svgIcon('lock')}<div><strong>${label} is closed.</strong> Its figures are final, so editing is off. Views and reports still work.</div>
-      <button type="button" class="soft-btn btn-sm" data-toggle-lock>Reopen month</button>`;
-  } else if (!state.resourceList.length) {
-    el.className = 'page-banner';
-    el.innerHTML = `${svgIcon('flag')}<div><strong>New here?</strong> Set the month's target, add your people, then add holidays and leave. Help walks through it in five steps.</div>
-      <button type="button" class="soft-btn btn-sm" data-goto="help">Open Help</button>
-      <button type="button" class="soft-btn btn-sm" data-open-settings>Settings</button>`;
-  } else {
-    el.hidden = true;
-    return;
+  const items = [];
+  if (!editMode && (modeChecked || !passcode)) {
+    items.push(viewerDirty
+      ? `<div class="page-banner is-warn">${svgIcon('key')}<div><strong>Not saved.</strong> You're viewing, so your changes only show here and a refresh resets them. Enter the passcode to edit for real.</div>
+        <button type="button" class="soft-btn btn-sm" data-edit-key>Enter passcode</button></div>`
+      : `<div class="page-banner">${svgIcon('key')}<div><strong>View only.</strong> Look around and try things: nothing is saved. Enter the passcode to make changes for everyone.</div>
+        <button type="button" class="soft-btn btn-sm" data-edit-key>Enter passcode</button></div>`);
   }
-  el.hidden = false;
+  if (isMonthLocked()) {
+    items.push(`<div class="page-banner is-locked">${svgIcon('lock')}<div><strong>${label} is closed.</strong> Its figures are final, so editing is off. Views and reports still work.</div>
+      <button type="button" class="soft-btn btn-sm" data-toggle-lock>Reopen month</button></div>`);
+  } else if (editMode && !state.resourceList.length) {
+    items.push(`<div class="page-banner">${svgIcon('flag')}<div><strong>New here?</strong> Set the month's target, add your people, then add holidays and leave. Help walks through it in five steps.</div>
+      <button type="button" class="soft-btn btn-sm" data-goto="help">Open Help</button>
+      <button type="button" class="soft-btn btn-sm" data-open-settings>Settings</button></div>`);
+  }
+  el.innerHTML = items.join('');
+  el.hidden = !items.length;
 }
 
 /** `action` ({ label, onClick }) adds a button, e.g. Undo, and keeps the toast up longer. */
@@ -3070,6 +3129,7 @@ const ICON_PATHS = {
   moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
   calendarX: '<rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><path d="m14 14-4 4"/><path d="m10 14 4 4"/>',
   trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  key: '<path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>',
   lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/>'
 };
@@ -4712,6 +4772,7 @@ document.addEventListener('mousemove', e => {
 document.addEventListener('click', e => {
   if (e.target.closest('[data-open-settings]')) { openSettingsModal(); return; }
   if (e.target.closest('[data-toggle-lock]')) { toggleMonthLock(); return; }
+  if (e.target.closest('[data-edit-key]')) { showPasscodeDialog(''); return; }
   const goto = e.target.closest('[data-goto]');
   if (goto) {
     setActiveTab(goto.dataset.goto);
@@ -5306,19 +5367,33 @@ document.getElementById('lockForm').addEventListener('submit', async e => {
   let res = null;
   try { res = await cloudFetch('GET'); } catch (err) { /* reported below */ }
   button.disabled = false;
-  button.textContent = 'Open';
-  if (!res || res.status !== 200) {
+  button.textContent = 'Unlock editing';
+  if (!res || res.status !== 200 || !res.data.canEdit) {
     passcode = '';
     fail(!res ? "Can't reach the server. Check your connection and try again."
       : res.status === 401 ? "That passcode isn't right." : 'The server is having trouble. Try again in a minute.');
     return;
   }
+  const hadChanges = viewerDirty;
   storePasscode(value, document.getElementById('lockRemember').checked);
   input.value = '';
   input.removeAttribute('aria-invalid');
   error.hidden = true;
-  hideLockScreen();
-  reconcileWithCloud(res.data);
+  hidePasscodeDialog();
+  startEditing(res.data);
+  showToast(hadChanges ? 'Editing is on. Changes made while viewing were not kept.' : 'Editing is on. Changes are saved for everyone.');
+});
+
+document.getElementById('lockCancel').addEventListener('click', hidePasscodeDialog);
+document.getElementById('lockScreen').addEventListener('keydown', e => { if (e.key === 'Escape') hidePasscodeDialog(); });
+
+document.getElementById('editKeyBtn').addEventListener('click', async () => {
+  if (!editMode) { showPasscodeDialog(''); return; }
+  if (!confirm('Stop editing on this device?\n\nYou will need the passcode again to make changes.')) return;
+  if (cloud.pending) await pushToCloud();
+  storePasscode('', false);
+  setEditMode(false);
+  showToast('View only on this device');
 });
 window.addEventListener('online', pullFromCloud);
 
@@ -5338,9 +5413,9 @@ function init() {
   let savedTab = null;
   try { savedTab = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY); } catch (err) { /* storage optional */ }
   setActiveTab(savedTab || 'resources');
+  setEditMode(false); // until the server says otherwise
   renderAll();
   renderUndoButton();
-  if (!passcode) showLockScreen('');
   pullFromCloud();
 }
 
@@ -5350,7 +5425,7 @@ function init() {
 // (or closing it) sends a change still waiting out the push delay.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    if (cloudTimer) pushToCloud(true);
+    if (cloudTimer && editMode) pushToCloud(true);
     return;
   }
   if (refreshToday()) renderAll();

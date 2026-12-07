@@ -3469,12 +3469,17 @@ th.dg-today .dg-day-btn {
 
 /* ---------- Page banner (closed month / first run) and per-person hours ---------- */
 
+.page-banners {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
 .page-banner {
   display: flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 18px;
   padding: 12px 16px;
   border: 1px solid color-mix(in srgb, var(--brand) 40%, var(--border));
   border-radius: var(--radius-md);
@@ -3560,4 +3565,28 @@ body.month-locked #addHolidayForm {
   line-height: 1.4;
   box-shadow: var(--shadow-md, 0 6px 20px rgba(0, 0, 0, 0.25));
   white-space: pre-line;
+}
+
+.page-banner.is-warn {
+  border-color: color-mix(in srgb, var(--leave) 55%, var(--border));
+  background: color-mix(in srgb, var(--leave) 10%, var(--surface));
+}
+
+.page-banner.is-warn > .i {
+  color: var(--leave);
+}
+
+.key-btn.is-editing {
+  color: var(--pos-ink, var(--full));
+  border-color: color-mix(in srgb, var(--full) 60%, transparent);
+  background: color-mix(in srgb, var(--full) 14%, transparent);
+}
+
+.lock-screen {
+  background: rgba(12, 14, 30, 0.55);
+  backdrop-filter: blur(3px);
+}
+
+.lock-card .ghost-btn {
+  width: 100%;
 }
