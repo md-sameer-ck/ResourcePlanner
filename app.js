@@ -5428,8 +5428,34 @@ document.addEventListener('visibilitychange', () => {
     if (cloudTimer && editMode) pushToCloud(true);
     return;
   }
-  if (refreshToday()) renderAll();
+  followToday();
   pullFromCloud();
 });
+
+/** Call when the date may have changed. Re-renders for the new day; if the page was showing the
+    month that just ended, it moves on to the new month. Returns whether the day changed. */
+let followedDay = startOfToday(); // the day the page last caught up to (any render may move `today` sooner)
+function followToday() {
+  const now = startOfToday();
+  if (now.getTime() === followedDay.getTime()) return false;
+  const before = followedDay;
+  followedDay = now;
+  refreshToday();
+  const wasOnCurrentMonth = currentYear === before.getFullYear() && currentMonth === before.getMonth();
+  const monthTurned = now.getFullYear() !== before.getFullYear() || now.getMonth() !== before.getMonth();
+  if (wasOnCurrentMonth && monthTurned) setMonth(now.getFullYear(), now.getMonth());
+  else renderAll();
+  return true;
+}
+
+// A tab left open and visible (a wall screen, say) gets no visibilitychange, so also wake just
+// after each midnight. Timers drift or pause while the computer sleeps, hence the re-arm and the
+// once-a-minute fallback check.
+function scheduleMidnightTick() {
+  const next = new Date(followedDay.getFullYear(), followedDay.getMonth(), followedDay.getDate() + 1, 0, 0, 5);
+  setTimeout(() => { followToday(); scheduleMidnightTick(); }, Math.max(1000, next - Date.now()));
+}
+scheduleMidnightTick();
+setInterval(() => { if (!document.hidden) followToday(); }, 60 * 1000);
 
 init();
