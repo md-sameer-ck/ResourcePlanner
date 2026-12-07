@@ -3466,3 +3466,98 @@ th.dg-today .dg-day-btn {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- Page banner (closed month / first run) and per-person hours ---------- */
+
+.page-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+  padding: 12px 16px;
+  border: 1px solid color-mix(in srgb, var(--brand) 40%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--brand) 8%, var(--surface));
+  color: var(--ink);
+}
+
+.page-banner > div {
+  flex: 1 1 280px;
+}
+
+.page-banner > .i {
+  width: 20px;
+  height: 20px;
+  color: var(--brand);
+  flex: none;
+}
+
+.page-banner.is-locked {
+  border-color: color-mix(in srgb, var(--partial) 55%, var(--border));
+  background: color-mix(in srgb, var(--partial) 10%, var(--surface));
+}
+
+.page-banner.is-locked > .i {
+  color: var(--partial);
+}
+
+.day-hours-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.day-hours-field input {
+  width: 76px;
+}
+
+body.month-locked #addResourceForm,
+body.month-locked #addLeaveForm,
+body.month-locked #addHolidayForm {
+  opacity: 0.7;
+}
+
+.effort-wrap {
+  margin-bottom: 14px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.effort-table td,
+.effort-table th {
+  font-size: 12.5px;
+}
+
+.effort-table .resource-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 8px;
+  vertical-align: middle;
+}
+
+.effort-days {
+  display: grid;
+  gap: 6px;
+}
+
+/* Hover tooltip for chart segments (data-tip) */
+.hover-tip {
+  position: fixed;
+  z-index: 300;
+  pointer-events: none;
+  max-width: 260px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--ink);
+  color: var(--surface);
+  font-size: 12px;
+  line-height: 1.4;
+  box-shadow: var(--shadow-md, 0 6px 20px rgba(0, 0, 0, 0.25));
+  white-space: pre-line;
+}

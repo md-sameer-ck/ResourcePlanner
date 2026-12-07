@@ -66,6 +66,7 @@
         </nav>
 
         <main class="content">
+          <div id="pageBanner" class="page-banner" role="status" hidden></div>
 
           <section id="tab-resources" class="tab-panel active" role="tabpanel" aria-labelledby="tabbtn-resources">
             <div class="panel-header panel-header-row">
@@ -223,7 +224,7 @@
                   </label>
                   <div class="form-preview" id="holidayPreview" aria-live="polite"></div>
                   <button type="submit" class="primary-btn">Add holiday</button>
-                  <p class="field-help">Have the whole year's list? <button type="button" class="help-link" data-open-settings>Paste it in Settings</button>.</p>
+                  <p class="field-help">See or edit the whole year's list in <button type="button" class="help-link" data-open-settings>Settings</button>.</p>
                 </form>
                 <div class="list-head">
                   <h4>Holidays in <span id="holidayListMonth"></span></h4>
@@ -249,6 +250,7 @@
                   title="Open a printable billing report for this month and save it as PDF"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/></svg><span>PDF</span></button>
                 <button type="button" class="soft-btn" id="calcSettingsBtn"
                   title="Targets, day hours, effort range, utilization goal and rates"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg><span>Settings</span></button>
+                <button type="button" class="soft-btn" id="lockMonthBtn"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Close month</span></button>
                 <button type="button" class="danger-btn btn-with-icon" id="clearMonthBtn"
                   title="Delete every override, leave and holiday for this month"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg><span>Clear month</span></button>
               </div>
@@ -358,8 +360,8 @@
                   <li><strong>Add the people.</strong> On <button type="button" class="help-link" data-goto="resources">Resources</button>, add everyone who bills to
                     the project. Each person starts on <em>Full days</em>. Choose <em>Partial days</em> for anyone shared with another project.</li>
                   <li><strong>Add public holidays.</strong> Add them one at a time on <button type="button" class="help-link" data-goto="leaves">Leaves &amp; Holidays</button>,
-                    or paste the whole year's list in <button type="button" class="help-link" data-open-settings>Settings</button> (for example
-                    <code>Republic Day - 26/01/2027</code>, one per line). Each one is filed under its own month.</li>
+                    or see and edit the whole year's list in <button type="button" class="help-link" data-open-settings>Settings</button> (one per line,
+                    for example <code>Republic Day - 26/01/2027</code>). Each one is filed under its own month.</li>
                   <li><strong>Book leave.</strong> On <button type="button" class="help-link" data-goto="leaves">Leaves &amp; Holidays</button>, pick the person and the
                     dates. The type is optional; blank saves as "Leave". Weekends inside the range are skipped.</li>
                   <li><strong>Check the plan.</strong> <button type="button" class="help-link" data-goto="calc">Calculations</button> shows planned hours against the
@@ -372,15 +374,16 @@
                 <h3>What each tab is for</h3>
                 <dl class="help-terms">
                   <dt><button type="button" class="help-link" data-goto="resources">Resources</button></dt>
-                  <dd>One card per person: how they bill (Full or Partial), the dates they're on the project, week-by-week billing, and their hours, leave
-                    and utilization. <em>Amend</em> changes a date range in one go; <em>Copy setup from last month</em> repeats last month's billing and targets.</dd>
+                  <dd>One card per person: a status (On track, Under goal, or against their target), how they bill (Full or Partial), their own
+                    full day if it differs, the dates they're on the project, week-by-week billing, and their hours, leave and utilization. <em>Amend</em> changes a date range in one go; <em>Copy setup from last month</em> repeats last month's billing and targets.</dd>
                   <dt><button type="button" class="help-link" data-goto="calendar">Calendar</button></dt>
                   <dd>The month day by day, for the team or one person. Click a day to change billing, book leave, fine-tune hours or mark a holiday.
                     Holidays are shaded blue, weekends grey.</dd>
                   <dt><button type="button" class="help-link" data-goto="leaves">Leaves &amp; Holidays</button></dt>
                   <dd>Who's out today and soon, a leave calendar for this week and next (or the whole month), and the forms to book leave and add holidays.</dd>
                   <dt><button type="button" class="help-link" data-goto="calc">Calculations</button></dt>
-                  <dd>The manager's view: planned vs. target, utilization, pace, where the hours went, per-person targets, and the CSV and PDF reports.</dd>
+                  <dd>The manager's view: planned vs. target, utilization, pace, where the hours went (hover the bar for values), per-person
+                    targets, the CSV and one-page PDF reports, and <em>Close month</em>.</dd>
                 </dl>
               </article>
 
@@ -391,12 +394,17 @@
                   <dd>Set them to <em>Partial days</em> on their <button type="button" class="help-link" data-goto="resources">Resources</button> card.</dd>
                   <dt>Someone joins or leaves mid-month</dt>
                   <dd>Set <em>On project</em> from / to dates on their card.</dd>
+                  <dt>Someone works a shorter day (e.g. 6h)</dt>
+                  <dd>Type it in <em>Full day</em> on their card. Their partial day and every total follow from it.</dd>
                   <dt>One week is different</dt>
                   <dd>Use the week selectors on their card.</dd>
                   <dt>One day is different</dt>
                   <dd>Click the day on the <button type="button" class="help-link" data-goto="calendar">Calendar</button>.</dd>
                   <dt>A run of days is different</dt>
                   <dd>Press <em>Amend</em> on their card and pick the dates.</dd>
+                  <dt>A month is billed and final</dt>
+                  <dd>Press <em>Close month</em> on <button type="button" class="help-link" data-goto="calc">Calculations</button>. Nothing in it can be
+                    changed until someone presses <em>Reopen month</em>.</dd>
                   <dt>Day hours, rates or the utilization goal</dt>
                   <dd><button type="button" class="help-link" data-open-settings>Settings</button>, on the Calculations tab.</dd>
                 </dl>
@@ -406,8 +414,8 @@
                 <h3>What the numbers mean</h3>
                 <dl class="help-terms help-terms-2">
                   <dt>Full day / Partial day</dt>
-                  <dd>The hours a person bills on a working day: 8h and 4h by default (set in Settings). A partial day is a person's whole share of this
-                    project, not a short day.</dd>
+                  <dd>The hours a person bills on a working day: 8h and 4h by default (set in Settings, or per person on their card). A partial day is
+                    a person's whole share of this project, not a short day.</dd>
                   <dt>Allocated hours</dt>
                   <dd>What each person is booked for: their Full or Partial day on every working day they're on the project. Two people on full days
                     and two on partial days give 8 + 8 + 4 + 4 = 24h a day, not 4 × 8.</dd>
@@ -432,6 +440,11 @@
                   <dt>Person targets</dt>
                   <dd>Optional, on Calculations. <em>Split target by capacity</em> shares the month target by allocated hours (a partial person gets half the
                     share). <em>Lock targets to plan</em> freezes today's plan so later changes show as variance.</dd>
+                  <dt>Status on each card</dt>
+                  <dd><em>On target</em> or <em>−8h vs target</em> when the person has a target; otherwise <em>On track</em> (at or above the
+                    utilization goal) or <em>Under goal</em>. Leave later this week is flagged too.</dd>
+                  <dt>Closed month</dt>
+                  <dd>A month marked final. Views and reports still work; every edit is off until it's reopened.</dd>
                   <dt>Weekend overtime</dt>
                   <dd>Hours billed on a Saturday or Sunday. Set it by clicking the weekend day on the Calendar.</dd>
                 </dl>
@@ -441,7 +454,8 @@
                 <h3>Settings</h3>
                 <dl class="help-terms">
                   <dt>Target for this month</dt><dd>Base and additional hours.</dd>
-                  <dt>Import public holidays</dt><dd>Paste a list, one holiday per line: a name and a date, day first (26/01/2027, 2027-01-26 or 26 Jan 2027).</dd>
+                  <dt>Public holidays</dt><dd>Pick a year to see all its holidays, sorted by date. Add, change or delete lines (a name and a date, day
+                    first: 26/01/2027, 2027-01-26 or 26 Jan 2027) or paste a whole list, then save: each month is updated.</dd>
                   <dt>Defaults for new months</dt><dd>The target a month starts with the first time it's opened, and the rounding step.</dd>
                   <dt>Working day</dt><dd>Full-day hours, the partial day as a % of it, and the range of the effort slider.</dd>
                   <dt>Utilization goal</dt><dd>Marks who is at or above the goal and draws a tick on every utilization bar.</dd>

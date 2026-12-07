@@ -13,7 +13,7 @@
 
 import { createClient } from '@libsql/client/web';
 import { timingSafeEqual } from 'node:crypto';
-import { readState, writeState } from './lib/store.mjs';
+import { ensureSchema, readState, writeState } from './lib/store.mjs';
 
 export const config = { path: '/api/state' };
 
@@ -39,6 +39,7 @@ export default async function handler(req) {
   if (!keyMatches(req.headers.get('authorization'))) return reply({ error: 'Wrong or missing passcode' }, 401);
 
   try {
+    await ensureSchema(db());
     if (req.method === 'GET') return reply(await readState(db()));
     if (req.method === 'PUT') {
       const body = await req.json().catch(() => null);

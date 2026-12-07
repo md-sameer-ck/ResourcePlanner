@@ -9,9 +9,9 @@ const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const TABLES = {
   settings: ['id', 'full_day_hours', 'partial_day_percent', 'default_base_target', 'default_additional_target',
     'target_rounding_step', 'utilization_goal', 'effort_min', 'effort_max', 'currency', 'default_rate'],
-  resources: ['id', 'name', 'color', 'start_date', 'end_date', 'sort_order'],
+  resources: ['id', 'name', 'color', 'start_date', 'end_date', 'sort_order', 'day_hours'],
   resource_rates: ['resource_id', 'rate'],
-  months: ['month_key', 'base_hours', 'additional_hours', 'last_bulk_from', 'last_bulk_percent'],
+  months: ['month_key', 'base_hours', 'additional_hours', 'last_bulk_from', 'last_bulk_percent', 'locked'],
   month_billing: ['month_key', 'resource_id', 'billing', 'unbillable_month'],
   week_billing: ['month_key', 'resource_id', 'week_num', 'billing'],
   day_plan: ['resource_id', 'date', 'billing', 'adjustment'],
@@ -45,7 +45,10 @@ export function stateToRows(state) {
     ...['fullDayHours', 'partialDayPercent', 'defaultBaseTarget', 'defaultAdditionalTarget',
       'targetRoundingStep', 'utilizationGoal', 'effortMin', 'effortMax'].map(k => num(settings[k], DEFAULTS[k])),
     text(settings.currency, ''), num(settings.defaultRate)]);
-  resources.forEach((r, i) => rows.resources.push([r.id, r.name, text(r.color), date(r.startDate), date(r.endDate), i]));
+  resources.forEach((r, i) => {
+    const hours = num(r.dayHours);
+    rows.resources.push([r.id, r.name, text(r.color), date(r.startDate), date(r.endDate), i, hours > 0 && hours <= 24 ? hours : null]);
+  });
   Object.entries(obj(settings.rates)).forEach(([id, rate]) => {
     if (known(id) && num(rate) != null) rows.resource_rates.push([id, rate]);
   });
@@ -58,7 +61,7 @@ export function stateToRows(state) {
     const md = obj(raw);
     const target = obj(md.target);
     const bulk = obj(md.lastBulkAdjust);
-    rows.months.push([key, num(target.baseHours, 0), num(target.additionalHours, 0), date(bulk.fromDate), num(bulk.percent)]);
+    rows.months.push([key, num(target.baseHours, 0), num(target.additionalHours, 0), date(bulk.fromDate), num(bulk.percent), md.locked ? 1 : 0]);
 
     Object.entries(obj(md.resourceOverrides)).forEach(([id, rawOverride]) => {
       if (!known(id)) return;
@@ -100,7 +103,7 @@ export function stateToRows(state) {
 export function rowsToState(t) {
   const s = t.settings[0];
   const state = {
-    resourceList: t.resources.map(r => ({ id: r.id, name: r.name, color: r.color, startDate: r.start_date, endDate: r.end_date })),
+    resourceList: t.resources.map(r => ({ id: r.id, name: r.name, color: r.color, startDate: r.start_date, endDate: r.end_date, dayHours: r.day_hours })),
     monthDataByKey: {},
     settings: {
       fullDayHours: s ? s.full_day_hours : DEFAULTS.fullDayHours,
@@ -137,6 +140,7 @@ export function rowsToState(t) {
     const md = month(m.month_key);
     md.target = { baseHours: m.base_hours, additionalHours: m.additional_hours };
     if (m.last_bulk_from) md.lastBulkAdjust = { fromDate: m.last_bulk_from, percent: m.last_bulk_percent };
+    if (m.locked) md.locked = true;
   });
   t.month_billing.forEach(b => {
     const o = override(b.month_key, b.resource_id);
@@ -163,6 +167,26 @@ export function rowsToState(t) {
 }
 
 const plain = rs => rs.rows.map(r => Object.fromEntries(rs.columns.map((c, i) => [c, typeof r[i] === 'bigint' ? Number(r[i]) : r[i]])));
+
+/**
+ * Columns added after the first release. ALTER TABLE ... ADD COLUMN only adds a nullable or
+ * defaulted column, so it is safe to run against a live database; each runs once per table.
+ */
+const ADDED_COLUMNS = [
+  ['resources', 'day_hours', 'day_hours REAL'],
+  ['months', 'locked', 'locked INTEGER NOT NULL DEFAULT 0']
+];
+let schemaChecked = false;
+
+/** Brings an older database up to date before the first read or write of this instance. */
+export async function ensureSchema(client) {
+  if (schemaChecked) return;
+  for (const [table, column, definition] of ADDED_COLUMNS) {
+    const info = plain(await client.execute(`PRAGMA table_info(${table})`));
+    if (!info.some(c => c.name === column)) await client.execute(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
+  }
+  schemaChecked = true;
+}
 
 /** { revision, updatedAt, state } — state is null while the database holds nothing yet. */
 export async function readState(client) {

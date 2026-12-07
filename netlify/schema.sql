@@ -23,7 +23,8 @@ CREATE TABLE resources (
   color       TEXT,
   start_date  TEXT,              -- YYYY-MM-DD, NULL = open-ended
   end_date    TEXT,
-  sort_order  INTEGER NOT NULL
+  sort_order  INTEGER NOT NULL,
+  day_hours   REAL               -- this person's full day (e.g. 6); NULL = the settings default
 );
 
 CREATE TABLE resource_rates (
@@ -36,7 +37,8 @@ CREATE TABLE months (
   base_hours         REAL NOT NULL,
   additional_hours   REAL NOT NULL,
   last_bulk_from     TEXT,
-  last_bulk_percent  REAL
+  last_bulk_percent  REAL,
+  locked             INTEGER NOT NULL DEFAULT 0  -- 1 = month closed, read-only in the app
 );
 
 -- Per person per month: default billing and whole-month unbillable flag.

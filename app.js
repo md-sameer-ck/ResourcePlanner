@@ -84,7 +84,7 @@ function isPristineMonth(monthData) {
   const settings = getSettings();
   if (Number(monthData.target.baseHours) !== settings.defaultBaseTarget) return false;
   if (Number(monthData.target.additionalHours) !== settings.defaultAdditionalTarget) return false;
-  if (monthData.lastBulkAdjust) return false;
+  if (monthData.lastBulkAdjust || monthData.locked) return false;
   const hasKeys = obj => !!obj && Object.keys(obj).length > 0;
   if (hasKeys(monthData.leaves) || hasKeys(monthData.holidays) || hasKeys(monthData.resourceTargets)) return false;
   return Object.values(monthData.resourceOverrides).every(o =>
@@ -354,7 +354,8 @@ function normalizeState(raw) {
         name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : 'Unnamed resource',
         color: safeColor(r.color, null),
         startDate: isDateKey(r.startDate) ? r.startDate : null,
-        endDate: isDateKey(r.endDate) ? r.endDate : null
+        endDate: isDateKey(r.endDate) ? r.endDate : null,
+        dayHours: typeof r.dayHours === 'number' && r.dayHours > 0 && r.dayHours <= 24 ? r.dayHours : null
       });
     });
   }
@@ -419,6 +420,7 @@ function normalizeMonthData(raw) {
     leaves: {},
     holidays: {}
   };
+  if (raw.locked) result.locked = true;
 
   const overrides = raw.resourceOverrides && typeof raw.resourceOverrides === 'object' ? raw.resourceOverrides : {};
   Object.keys(overrides).forEach(resourceId => {
@@ -529,15 +531,19 @@ function getSettings() {
   return state.settings;
 }
 
-function fullDayHours() { return getSettings().fullDayHours; }
+/** A person's own full day (their contract, e.g. 6h) when set, else the team default from Settings. */
+function fullDayHours(resourceId) {
+  const resource = resourceId ? state.resourceList.find(r => r.id === resourceId) : null;
+  return resource && resource.dayHours > 0 ? resource.dayHours : getSettings().fullDayHours;
+}
 
-function partialDayHours() {
-  return Math.round(fullDayHours() * getSettings().partialDayPercent / 100 * 1000) / 1000;
+function partialDayHours(resourceId) {
+  return Math.round(fullDayHours(resourceId) * getSettings().partialDayPercent / 100 * 1000) / 1000;
 }
 
 /** Hours a Full or Partial billing day is worth, per the Settings dialog (8h / 4h by default). */
-function baseHoursFor(billingType) {
-  return billingType === 'full' ? fullDayHours() : partialDayHours();
+function baseHoursFor(billingType, resourceId) {
+  return billingType === 'full' ? fullDayHours(resourceId) : partialDayHours(resourceId);
 }
 
 /**
@@ -754,14 +760,14 @@ function computeResourceDay(monthKey, resourceId, dateObj, weekNum) {
   if (isWeekend(dateObj)) {
     const weekendOverride = override.dayOverrides[dateStr]; // undefined = no overtime worked, the default
     if (!weekendOverride) return { status: 'weekend', hours: 0 };
-    const baseHours = baseHoursFor(weekendOverride);
+    const baseHours = baseHoursFor(weekendOverride, resourceId);
     const adjustment = override.dayAdjustments[dateStr] || 0;
     const hours = Math.max(0, roundToQuarter(baseHours + adjustment));
     return { status: 'working', hours, billingType: weekendOverride, baseHours, adjustment };
   }
 
   const billingType = resolveBillingType(monthKey, resourceId, dateStr, weekNum);
-  const baseHours = baseHoursFor(billingType);
+  const baseHours = baseHoursFor(billingType, resourceId);
   const adjustment = override.dayAdjustments[dateStr] || 0;
   const hours = Math.max(0, roundToQuarter(baseHours + adjustment));
   return { status: 'working', hours, billingType, baseHours, adjustment };
@@ -917,8 +923,78 @@ function renderAll() {
   renderCalendarTab();
   renderLeavesTab();
   renderCalcTab();
+  renderBanner();
+  applyLockState();
   restoreFocus(focusKey);
   pendingFocusSelector = null;
+}
+
+/* ---- Closed months: a month marked closed is read-only until it is reopened ---- */
+
+function isMonthLocked(monthKey = getCurrentMonthKey()) {
+  return !!(state.monthDataByKey[monthKey] && state.monthDataByKey[monthKey].locked);
+}
+
+/** False, with a toast saying why, when the month in view is closed. Guards every editing dialog. */
+function canEdit(monthKey = getCurrentMonthKey()) {
+  if (!isMonthLocked(monthKey)) return true;
+  showToast(`${formatMonthLabel(Number(monthKey.slice(0, 4)), Number(monthKey.slice(5)) - 1)} is closed. Reopen it to make changes.`);
+  return false;
+}
+
+// Controls that change the month's plan. Navigation, filters, views, exports and Help stay usable.
+const LOCKABLE = [
+  '#addResourceForm input', '#addResourceForm button', '#addLeaveForm input', '#addLeaveForm select', '#addLeaveForm button',
+  '#addHolidayForm input', '#addHolidayForm button', '#leaveQuick button', '#leaveColorPicker button',
+  '.resource-card input', '.resource-card select', '.resource-card button', '#copyPrevMonthBtn', '#bulkAdjustBtn',
+  '#clearMonthBtn', '#splitTargetsBtn', '#matchTargetsBtn', '#clearTargetsBtn', '#peopleTable input',
+  '#leaveList button', '#holidayList button'
+].join(', ');
+
+function applyLockState() {
+  const locked = isMonthLocked();
+  document.body.classList.toggle('month-locked', locked);
+  const btn = document.getElementById('lockMonthBtn');
+  btn.querySelector('span').textContent = locked ? 'Reopen month' : 'Close month';
+  btn.title = locked ? 'Allow changes to this month again' : 'Mark this month final: nothing in it can be changed until it is reopened';
+  document.querySelectorAll(LOCKABLE).forEach(el => {
+    if (locked && !el.disabled) { el.disabled = true; el.dataset.lockedOff = '1'; }
+    else if (!locked && el.dataset.lockedOff) { el.disabled = false; delete el.dataset.lockedOff; }
+  });
+}
+
+function toggleMonthLock() {
+  const monthKey = getCurrentMonthKey();
+  const label = formatMonthLabel(currentYear, currentMonth);
+  const locking = !isMonthLocked(monthKey);
+  if (locking && !confirm(`Close ${label}?\n\nNo one can change its billing, leave, holidays or targets until it is reopened. Reports and views still work.`)) return;
+  pushUndo(locking ? `Close ${label}` : `Reopen ${label}`);
+  const monthData = getMonthData(monthKey);
+  if (locking) monthData.locked = true;
+  else delete monthData.locked;
+  saveState();
+  renderAll();
+  showToast(locking ? `${label} closed` : `${label} reopened`, UNDO_TOAST);
+}
+
+/** One banner above every tab: a closed month, or a welcome for an empty plan. */
+function renderBanner() {
+  const el = document.getElementById('pageBanner');
+  const label = formatMonthLabel(currentYear, currentMonth);
+  if (isMonthLocked()) {
+    el.className = 'page-banner is-locked';
+    el.innerHTML = `${svgIcon('lock')}<div><strong>${label} is closed.</strong> Its figures are final, so editing is off. Views and reports still work.</div>
+      <button type="button" class="soft-btn btn-sm" data-toggle-lock>Reopen month</button>`;
+  } else if (!state.resourceList.length) {
+    el.className = 'page-banner';
+    el.innerHTML = `${svgIcon('flag')}<div><strong>New here?</strong> Set the month's target, add your people, then add holidays and leave. Help walks through it in five steps.</div>
+      <button type="button" class="soft-btn btn-sm" data-goto="help">Open Help</button>
+      <button type="button" class="soft-btn btn-sm" data-open-settings>Settings</button>`;
+  } else {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
 }
 
 /** `action` ({ label, onClick }) adds a button, e.g. Undo, and keeps the toast up longer. */
@@ -1044,7 +1120,7 @@ function baseBillingOn(resource, dateStr, opts = {}) {
   const monthKey = dateStr.slice(0, 7);
   const weekNum = weekNumFor(dateObj);
   if (isResourceUnbillable(monthKey, resource.id, weekNum)) return 0;
-  return baseHoursFor(resolveBillingType(monthKey, resource.id, dateStr, weekNum));
+  return baseHoursFor(resolveBillingType(monthKey, resource.id, dateStr, weekNum), resource.id);
 }
 
 function holidayCost(dateStr) {
@@ -1155,6 +1231,7 @@ function renderResourcesTab() {
   const listEl = document.getElementById('resourceList');
   listEl.innerHTML = '';
   people.forEach(resource => listEl.appendChild(buildResourceCard(resource, ctx)));
+  applyLockState();
 }
 
 function resourceBadges(resource, override, active, ctx) {
@@ -1164,8 +1241,19 @@ function resourceBadges(resource, override, active, ctx) {
     if (resource.endDate && resource.endDate < ctx.monthStartStr) return [{ text: `Ended ${fmt(resource.endDate)}`, tone: 'neutral' }];
     return [{ text: 'Not assigned', tone: 'neutral' }];
   }
-  // Only what's out of the ordinary; a plain billable month needs no badge.
-  const badges = override.unbillableMonth ? [{ text: 'Unbillable this month', tone: 'warn' }] : [];
+  // A status first, so the cards can be scanned: against the person's target when one is set,
+  // else against the utilization goal. Then only what's out of the ordinary.
+  const badges = [];
+  const s = ctx.stats.get(resource.id);
+  const target = ctx.targets[resource.id];
+  if (typeof target === 'number') {
+    const v = toQuarterHour(s.billableHours - target);
+    badges.push(v >= 0 ? { text: 'On target', tone: 'pos' } : { text: `${formatSigned(v)}h vs target`, tone: 'neg' });
+  } else if (s && s.utilization != null) {
+    const pct = Math.round(s.utilization * 100);
+    badges.push(pct >= ctx.goal ? { text: 'On track', tone: 'pos' } : { text: `Under goal · ${pct}%`, tone: 'warn' });
+  }
+  if (override.unbillableMonth) badges.push({ text: 'Unbillable this month', tone: 'warn' });
   const unbillableWeeks = Object.keys(override.unbillableWeeks).length;
   if (!override.unbillableMonth && unbillableWeeks) badges.push({ text: `${pluralize(unbillableWeeks, 'week')} unbillable`, tone: 'warn' });
   if (resource.startDate && resource.startDate > ctx.monthStartStr) {
@@ -1176,6 +1264,13 @@ function resourceBadges(resource, override, active, ctx) {
   }
   const todayInMonth = ctx.todayStr >= ctx.monthStartStr && ctx.todayStr <= ctx.monthEndStr;
   if (todayInMonth && isWorkingDate(ctx.todayStr) && leaveOn(ctx.todayStr, resource.id)) badges.push({ text: 'On leave today', tone: 'neg' });
+  else {
+    // Leave later this week (through Sunday), so a manager sees it coming.
+    const sunday = addDays(ctx.todayStr, 6 - ((today.getDay() + 6) % 7));
+    for (let d = addDays(ctx.todayStr, 1); d <= sunday; d = addDays(d, 1)) {
+      if (isWorkingDate(d) && leaveOn(d, resource.id)) { badges.push({ text: `Leave ${shortDay(d).split(',')[0]}`, tone: 'neutral' }); break; }
+    }
+  }
   return badges;
 }
 
@@ -1190,7 +1285,7 @@ function resourceStatsHtml(resource, s, ctx) {
   const tiles = [
     {
       label: 'Planned', value: `${formatHours(s.billableHours)}h`,
-      sub: `of ${formatHours(s.maxHours)}h available${s.otHours ? ` · ${formatHours(s.otHours)}h weekend` : ''}`
+      sub: `of ${formatHours(s.maxHours)}h allocated${s.otHours ? ` · ${formatHours(s.otHours)}h weekend` : ''}`
     },
     {
       label: 'Days worked', value: `${s.workedDays}<span class="num-of"> / ${s.availableDays}</span>`, raw: true,
@@ -1322,8 +1417,8 @@ function buildResourceCard(resource, ctx) {
   const monthSelect = document.createElement('select');
   monthSelect.className = 'month-default-select';
   monthSelect.innerHTML = `
-    <option value="full">Full days (${formatHours(fullDayHours())}h)</option>
-    <option value="partial">Partial days (${formatHours(partialDayHours())}h)</option>
+    <option value="full">Full days (${formatHours(fullDayHours(resource.id))}h)</option>
+    <option value="partial">Partial days (${formatHours(partialDayHours(resource.id))}h)</option>
     <option value="unbillable">Unbillable this month</option>
   `;
   monthSelect.value = override.unbillableMonth ? 'unbillable' : override.month;
@@ -1466,6 +1561,38 @@ function buildResourceCard(resource, ctx) {
   assignHint.className = 'assign-hint';
   assignHint.textContent = 'Blank means open-ended';
   assignRow.appendChild(assignHint);
+
+  // Their own full day, for someone on a shorter contract (e.g. 6h). Blank uses the Settings default.
+  const hoursLabel = document.createElement('label');
+  hoursLabel.className = 'day-hours-field';
+  hoursLabel.textContent = 'Full day';
+  const hoursInput = document.createElement('input');
+  hoursInput.type = 'number';
+  hoursInput.min = '0.25';
+  hoursInput.max = '24';
+  hoursInput.step = '0.25';
+  hoursInput.placeholder = formatHours(getSettings().fullDayHours);
+  hoursInput.value = resource.dayHours || '';
+  hoursInput.title = `${resource.name}'s full day in hours. Blank uses the team default (${formatHours(getSettings().fullDayHours)}h); a partial day is ${getSettings().partialDayPercent}% of it.`;
+  hoursInput.setAttribute('aria-label', `${resource.name} full day hours`);
+  hoursInput.dataset.focusKey = `hours-${resource.id}`;
+  hoursInput.addEventListener('change', () => {
+    hoursInput.setCustomValidity('');
+    const raw = hoursInput.value.trim();
+    const value = raw === '' ? null : Number(raw);
+    if (value !== null && !(value >= 0.25 && value <= 24)) {
+      hoursInput.setCustomValidity('Enter hours from 0.25 to 24, or leave blank for the default');
+      hoursInput.reportValidity();
+      return;
+    }
+    pushUndo(`${resource.name} day hours`);
+    resource.dayHours = value === getSettings().fullDayHours ? null : value;
+    saveState();
+    renderAll();
+  });
+  hoursLabel.appendChild(hoursInput);
+  hoursLabel.appendChild(document.createTextNode('h'));
+  assignRow.appendChild(hoursLabel);
   plan.appendChild(assignRow);
 
   if (active) {
@@ -1494,8 +1621,8 @@ function buildResourceCard(resource, ctx) {
       sel.dataset.focusKey = `week-${resource.id}-${weekNum}`;
       sel.innerHTML = `
         <option value="">Month default</option>
-        <option value="full">Full (${formatHours(fullDayHours())}h)</option>
-        <option value="partial">Partial (${formatHours(partialDayHours())}h)</option>
+        <option value="full">Full (${formatHours(fullDayHours(resource.id))}h)</option>
+        <option value="partial">Partial (${formatHours(partialDayHours(resource.id))}h)</option>
         <option value="unbillable">Unbillable</option>
       `;
       sel.value = override.unbillableWeeks[weekNum] ? 'unbillable' : (override.weekOverrides[weekNum] || '');
@@ -1558,7 +1685,8 @@ document.getElementById('addResourceForm').addEventListener('submit', e => {
     name,
     color: nextResourceColor(), // pinned at creation, so removing a resource can't reshuffle everyone's colour
     startDate: null,
-    endDate: null
+    endDate: null,
+    dayHours: null
   });
   saveState();
   input.value = '';
@@ -1824,6 +1952,7 @@ function focusCalendarCell(cell) {
    ========================================================= */
 
 function openDayModal(dateObj) {
+  if (!canEdit()) return;
   const monthKey = getCurrentMonthKey();
   const dateStr = dateKeyFromDate(dateObj);
   const weeks = buildCalendarWeeks(currentYear, currentMonth);
@@ -1900,9 +2029,9 @@ function openDayModal(dateObj) {
   masterSlider.addEventListener('input', () => {
     const percent = parseFloat(masterSlider.value);
     masterReadout.textContent = formatPercent(percent);
-    rowControls.forEach(({ isUnbillable, isRowInactive, adjustSlider, refreshAdjustUI, getEffectiveBillingType }) => {
+    rowControls.forEach(({ resource, isUnbillable, isRowInactive, adjustSlider, refreshAdjustUI, getEffectiveBillingType }) => {
       if (isUnbillable || isRowInactive()) return;
-      const base = baseHoursFor(getEffectiveBillingType());
+      const base = baseHoursFor(getEffectiveBillingType(), resource.id);
       const delta = roundToQuarter(base * (percent - 100) / 100);
       adjustSlider.value = String(Math.min(fineTuneSpan, Math.max(-fineTuneSpan, delta))); // stay inside the slider's own range
       refreshAdjustUI();
@@ -1963,15 +2092,15 @@ function openDayModal(dateObj) {
     if (isWeekendDay) {
       statusSelect.innerHTML = `
         <option value="weekend">Weekend (no work)</option>
-        <option value="full">Full day (${formatHours(fullDayHours())}h)</option>
-        <option value="partial">Partial day (${formatHours(partialDayHours())}h)</option>
+        <option value="full">Full day (${formatHours(fullDayHours(resource.id))}h)</option>
+        <option value="partial">Partial day (${formatHours(partialDayHours(resource.id))}h)</option>
       `;
       statusSelect.value = existingDayOverride || 'weekend';
     } else {
       statusSelect.innerHTML = `
         <option value="inherit">Inherit (${resolveInheritedBillingType(monthKey, resource.id, weekNum) === 'full' ? 'Full' : 'Partial'})</option>
-        <option value="full">Full day (${formatHours(fullDayHours())}h)</option>
-        <option value="partial">Partial day (${formatHours(partialDayHours())}h)</option>
+        <option value="full">Full day (${formatHours(fullDayHours(resource.id))}h)</option>
+        <option value="partial">Partial day (${formatHours(partialDayHours(resource.id))}h)</option>
       `;
       statusSelect.value = existingDayOverride || 'inherit';
     }
@@ -2031,7 +2160,7 @@ function openDayModal(dateObj) {
         adjustSlider.step = step;
         adjustSlider.value = String(roundToQuarter(Math.round(current / Number(step)) * Number(step)));
       }
-      const base = baseHoursFor(billingType);
+      const base = baseHoursFor(billingType, resource.id);
       const delta = parseFloat(adjustSlider.value) || 0;
       adjustReadout.textContent = formatHours(Math.max(0, roundToQuarter(base + delta))) + 'h';
     }
@@ -2094,7 +2223,7 @@ function openDayModal(dateObj) {
   function updateDayTotal() {
     const total = holidayCheckbox.checked ? 0 : roundToQuarter(rowControls.reduce((sum, rc) => {
       if (rc.isUnbillable || rc.isRowInactive()) return sum;
-      const base = baseHoursFor(rc.getEffectiveBillingType());
+      const base = baseHoursFor(rc.getEffectiveBillingType(), rc.resource.id);
       return sum + Math.max(0, roundToQuarter(base + (parseFloat(rc.adjustSlider.value) || 0)));
     }, 0));
     const diff = roundToQuarter(total - totalBefore);
@@ -2258,7 +2387,7 @@ function computeProjectedTotal(fromDateStr, percent) {
     state.resourceList.forEach(resource => {
       if (!isResourceEligibleForBulkAdjust(monthKey, resource, dateStr, weekNum)) return;
       const billingType = resolveBillingType(monthKey, resource.id, dateStr, weekNum);
-      const base = baseHoursFor(billingType);
+      const base = baseHoursFor(billingType, resource.id);
       const delta = base * (percent - 100) / 100;
       total += Math.max(0, roundToQuarter(base + delta));
     });
@@ -2267,6 +2396,7 @@ function computeProjectedTotal(fromDateStr, percent) {
 }
 
 function openBulkAdjustModal() {
+  if (!canEdit()) return;
   const monthKey = getCurrentMonthKey();
   const monthData = getMonthData(monthKey);
   const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
@@ -2284,7 +2414,7 @@ function openBulkAdjustModal() {
   card.className = 'modal-card';
   card.innerHTML = `
     <h3>Adjust effort to hit target</h3>
-    <p class="modal-sub">Scale every resource's daily hours from a chosen date through month end, in ${formatPercent(effortSliderConfig().step)} (0.25h) steps, to close the gap to your target.</p>
+    <p class="modal-sub">Scale everyone's daily hours by the same % from a chosen date through month end, to close the gap to the target. Each person keeps their own Full or Partial day.</p>
   `;
 
   const fromLabel = document.createElement('label');
@@ -2321,7 +2451,7 @@ function openBulkAdjustModal() {
   card.appendChild(sliderWrap);
 
   const tileGrid = document.createElement('div');
-  tileGrid.className = 'bulk-tile-grid';
+  tileGrid.className = 'effort-wrap';
   card.appendChild(tileGrid);
 
   const preview = document.createElement('div');
@@ -2346,24 +2476,26 @@ function openBulkAdjustModal() {
 
     const fromDateStr = normalizedFromDate();
     const fromDateLabel = formatShortDate(new Date(fromDateStr + 'T00:00:00'));
-    const fullHoursNew = Math.max(0, roundToQuarter(fullDayHours() * (1 + (percent - 100) / 100)));
-    const partialHoursNew = Math.max(0, roundToQuarter(partialDayHours() * (1 + (percent - 100) / 100)));
 
-    const tiles = [
-      { label: 'Full day', value: `${formatHours(fullDayHours())}h`, sub: isAdjusted ? `Until ${fromDateLabel}` : 'Applies all month' },
-      { label: 'Partial day', value: `${formatHours(partialDayHours())}h`, sub: isAdjusted ? `Until ${fromDateLabel}` : 'Applies all month' }
-    ];
-    if (isAdjusted) {
-      tiles.push({ label: 'Full day (new)', value: `${formatHours(fullHoursNew)}h`, sub: `From ${fromDateLabel}` });
-      tiles.push({ label: 'Partial day (new)', value: `${formatHours(partialHoursNew)}h`, sub: `From ${fromDateLabel}` });
-    }
-    tileGrid.innerHTML = tiles.map(t => `
-      <div class="summary-card bulk-tile">
-        <div class="label">${t.label}</div>
-        <div class="value">${t.value}</div>
-        <div class="sublabel">${t.sub}</div>
-      </div>
-    `).join('');
+    // Each person's day, now and from the chosen date: the same % for everyone keeps it fair.
+    const weeks = buildCalendarWeeks(currentYear, currentMonth);
+    const peopleRows = state.resourceList.filter(r => isResourceActiveInMonth(r, currentYear, currentMonth)).map(resource => {
+      const kinds = new Set();
+      for (let d = fromDateStr; d <= monthEndStr; d = addDays(d, 1)) {
+        const dateObj = dateFromKey(d);
+        const weekNum = getWeekNumberForDate(dateObj, weeks);
+        if (!isWeekend(dateObj) && isResourceEligibleForBulkAdjust(monthKey, resource, d, weekNum)) kinds.add(resolveBillingType(monthKey, resource.id, d, weekNum));
+      }
+      const cells = [...kinds].sort().map(type => {
+        const base = baseHoursFor(type, resource.id);
+        const next = Math.max(0, roundToQuarter(base * percent / 100));
+        return `${type === 'full' ? 'Full' : 'Partial'} ${formatHours(base)}h${isAdjusted ? ` → <strong>${formatHours(next)}h</strong>` : ''}`;
+      });
+      return `<tr><td><span class="resource-dot" style="background:${getResourceColor(resource.id)}"></span>${escapeHtml(resource.name)}</td>`
+        + `<td>${cells.join(' · ') || '<span class="muted">No working days left</span>'}</td></tr>`;
+    });
+    tileGrid.innerHTML = `<table class="data-table effort-table"><thead><tr><th>Person</th><th>Hours a day from ${escapeHtml(fromDateLabel)}</th></tr></thead>
+      <tbody>${peopleRows.join('') || '<tr><td colspan="2" class="muted">No one is assigned this month.</td></tr>'}</tbody></table>`;
 
     const projectedTotal = computeProjectedTotal(fromDateStr, percent);
     const diff = roundToQuarter(projectedTotal - targetTotal);
@@ -2439,7 +2571,7 @@ function applyBulkAdjust(fromDateStr, percent) {
       dayHadEligibleResource = true;
       const override = getResourceOverride(monthKey, resource.id);
       const billingType = resolveBillingType(monthKey, resource.id, dateStr, weekNum);
-      const base = baseHoursFor(billingType);
+      const base = baseHoursFor(billingType, resource.id);
       const delta = roundToQuarter(base * (percent - 100) / 100);
       if (delta === 0) delete override.dayAdjustments[dateStr];
       else override.dayAdjustments[dateStr] = delta;
@@ -2524,6 +2656,7 @@ function renderLeavesTab() {
   renderLeaveGrid({ capacity, todayStr });
   renderLeaveList(ranges);
   renderHolidayList(monthData);
+  applyLockState();
 }
 
 function renderLeaveSummary({ team, stats, days, matrix, monthData }) {
@@ -2883,6 +3016,8 @@ document.getElementById('addLeaveForm').addEventListener('submit', e => {
     if (!isWeekend(dateFromKey(d))) weekdays.push(d);
   }
   if (!weekdays.length) { showToast('No working days in that range'); return; }
+  const closed = [...new Set(weekdays.map(d => d.slice(0, 7)))].find(key => isMonthLocked(key));
+  if (closed && !canEdit(closed)) return;
 
   pushUndo(`Book leave for ${resource.name}`);
   const thisMonth = getCurrentMonthKey();
@@ -2909,7 +3044,7 @@ document.getElementById('addHolidayForm').addEventListener('submit', e => {
   e.preventDefault();
   const dateStr = document.getElementById('holidayDate').value;
   const label = document.getElementById('holidayLabel').value.trim() || 'Holiday';
-  if (!isDateKey(dateStr)) return;
+  if (!isDateKey(dateStr) || !canEdit(dateStr.slice(0, 7))) return;
   pushUndo(`Add holiday ${label}`);
   getMonthData(dateStr.slice(0, 7)).holidays[dateStr] = { label };
   saveState();
@@ -2935,6 +3070,7 @@ const ICON_PATHS = {
   moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
   calendarX: '<rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><path d="m14 14-4 4"/><path d="m10 14 4 4"/>',
   trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/>'
 };
 
@@ -2987,7 +3123,7 @@ function cellFor(resource, day, monthKey = day.dateStr.slice(0, 7)) {
   const result = computeResourceDay(monthKey, resource.id, day.dateObj, day.weekNum);
   if (!day.isWeekend && result.status !== 'unassigned') {
     result.alloc = result.status === 'working' ? result.baseHours
-      : baseHoursFor(resolveBillingType(monthKey, resource.id, day.dateStr, day.weekNum));
+      : baseHoursFor(resolveBillingType(monthKey, resource.id, day.dateStr, day.weekNum), resource.id);
   }
   if (result.status === 'leave') result.leaveBase = result.alloc || 0; // weekend leave costs nothing
   return result;
@@ -3208,6 +3344,7 @@ function renderCalcTab() {
   renderPeopleTable(ctx);
   renderDayViews(ctx);
   renderWeeklyMatrix(ctx);
+  applyLockState();
   restoreFocus(focusKey);
 }
 
@@ -3243,7 +3380,7 @@ function renderKpis({ monthKey, capacity, matrix, pace, team, monthStats, target
       label: 'Team utilization', value: util == null ? '—' : String(Math.round(util * 100)), unit: util == null ? '' : '%',
       accent: 'var(--full)', meter: util, meterGoal: goal / 100,
       pill: util == null ? null : (util * 100 >= goal ? { text: `Goal ${goal}% met`, tone: 'pos' } : { text: `Goal ${goal}%`, tone: 'warn' }),
-      sub: `${formatHours(team.billableHours)}h of ${formatHours(team.maxHours)}h available`
+      sub: `${formatHours(team.billableHours)}h of ${formatHours(team.maxHours)}h allocated${team.leaveHours ? ` · ${formatHours(team.leaveHours)}h on leave` : ''}`
     }
   ];
 
@@ -3323,7 +3460,7 @@ function renderCapacityBreakdown({ team }) {
 
   const bar = document.getElementById('capacityBar');
   bar.innerHTML = segments.filter(seg => seg.value > 0).map(seg =>
-    `<div class="cap-seg" style="flex-grow:${seg.value};background:${seg.bg}" title="${escapeAttr(`${seg.label}: ${formatHours(seg.value)}h (${pct(seg.value)}%)`)}"></div>`).join('');
+    `<div class="cap-seg" style="flex-grow:${seg.value};background:${seg.bg}" data-tip="${escapeAttr(`${seg.label}\n${formatHours(seg.value)}h · ${pct(seg.value)}% of ${formatHours(team.nominalHours)}h allocated`)}"></div>`).join('');
   bar.setAttribute('aria-label', sum > 0
     ? 'Capacity breakdown: ' + segments.map(seg => `${seg.label} ${formatHours(seg.value)} hours`).join(', ')
     : 'No capacity this month');
@@ -3493,7 +3630,8 @@ const PEOPLE_COLUMNS = [
 function describeBillingDefault(monthKey, resource) {
   const override = getResourceOverride(monthKey, resource.id);
   let text = override.unbillableMonth ? 'Unbillable this month'
-    : override.month === 'partial' ? `Partial ${formatHours(partialDayHours())}h default` : `Full ${formatHours(fullDayHours())}h default`;
+    : override.month === 'partial' ? `Partial ${formatHours(partialDayHours(resource.id))}h default` : `Full ${formatHours(fullDayHours(resource.id))}h default`;
+  if (resource.dayHours) text += ` · own ${formatHours(resource.dayHours)}h day`;
   const monthStart = dateKeyFromParts(currentYear, currentMonth, 1);
   const monthEnd = dateKeyFromParts(currentYear, currentMonth, new Date(currentYear, currentMonth + 1, 0).getDate());
   if (resource.startDate && resource.startDate > monthStart) text += ` · from ${formatShortDate(new Date(resource.startDate + 'T00:00:00'))}`;
@@ -3517,7 +3655,7 @@ function renderPeopleTable({ monthKey, monthData, capacity, matrix, monthStats, 
     s.target = target;
     // Pro-rated to quarter hours so the variance reads "-34h", not "-34.091h".
     s.periodTarget = target == null ? null
-      : (range ? (month.availableDays ? Math.round((target * s.availableDays / month.availableDays) * 4) / 4 : 0) : target);
+      : (range ? (month.allocHours ? Math.round((target * s.allocHours / month.allocHours) * 4) / 4 : 0) : target);
     s.variance = s.periodTarget == null ? null : roundToQuarter(s.billableHours - s.periodTarget);
     const rate = getRate(id);
     s.value = rate == null ? null : s.billableHours * rate;
@@ -3949,7 +4087,7 @@ function applyAmendment(resourceObj, fromStr, toStr, action, opts) {
       if (before !== override.dayOverrides[dateStr]) affected++;
     } else if (action === 'effort') {
       if (!isResourceEligibleForBulkAdjust(monthKey, resourceObj, dateStr, weekNum)) continue;
-      const base = baseHoursFor(resolveBillingType(monthKey, resourceObj.id, dateStr, weekNum));
+      const base = baseHoursFor(resolveBillingType(monthKey, resourceObj.id, dateStr, weekNum), resourceObj.id);
       const delta = roundToQuarter(base * (opts.percent - 100) / 100);
       const before = override.dayAdjustments[dateStr] || 0;
       if (delta === 0) delete override.dayAdjustments[dateStr];
@@ -3995,7 +4133,7 @@ function simulateAmendment(resourceId, fromStr, toStr, action, opts) {
 /** `presetAction` picks the tab the dialog opens on, e.g. 'leave' from a Book leave button. */
 function openAmendModal(resourceId, presetRange, presetAction) {
   const resource = state.resourceList.find(r => r.id === resourceId);
-  if (!resource) return;
+  if (!resource || !canEdit()) return;
   const monthKey = getCurrentMonthKey();
   const monthLabel = formatMonthLabel(currentYear, currentMonth);
   const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
@@ -4039,8 +4177,8 @@ function openAmendModal(resourceId, presetRange, presetAction) {
         <div data-panel="billing">
           <label>Billing for these days
             <select id="amendBilling">
-              <option value="full">Full day (${formatHours(fullDayHours())}h)</option>
-              <option value="partial">Partial day (${formatHours(partialDayHours())}h)</option>
+              <option value="full">Full day (${formatHours(fullDayHours(resource.id))}h)</option>
+              <option value="partial">Partial day (${formatHours(partialDayHours(resource.id))}h)</option>
               <option value="inherit">Back to the month / week default</option>
             </select>
           </label>
@@ -4051,7 +4189,7 @@ function openAmendModal(resourceId, presetRange, presetAction) {
             <input type="range" id="amendEffort" aria-label="Effort percent">
             <span class="adjust-readout" id="amendEffortReadout"></span>
           </div>
-          <p class="option-note" id="amendEffortNote"></p>
+          <div class="effort-days" id="amendEffortNote" aria-live="polite"></div>
         </div>
         <div data-panel="leave" hidden>
           <label>Type (optional)
@@ -4152,9 +4290,25 @@ function openAmendModal(resourceId, presetRange, presetAction) {
     card.querySelectorAll('[data-panel]').forEach(panel => { panel.hidden = panel.dataset.panel !== action; });
     const percent = parseFloat(effortSlider.value);
     effortReadout.textContent = formatPercent(percent);
-    effortNote.textContent = `A full day becomes ${formatHours(Math.max(0, roundToQuarter(fullDayHours() * percent / 100)))}h, a partial day ${formatHours(Math.max(0, roundToQuarter(partialDayHours() * percent / 100)))}h. Replaces any fine-tune on those days.`;
-
     const { from, to } = normalizedRange();
+    if (action === 'effort') {
+      const counts = { full: 0, partial: 0 };
+      const weeks = buildCalendarWeeks(currentYear, currentMonth);
+      for (let d = from; d <= to; d = addDays(d, 1)) {
+        const dateObj = dateFromKey(d);
+        const weekNum = getWeekNumberForDate(dateObj, weeks);
+        if (isWeekend(dateObj) || !isResourceEligibleForBulkAdjust(monthKey, resource, d, weekNum)) continue;
+        counts[resolveBillingType(monthKey, resource.id, d, weekNum)]++;
+      }
+      const lines = ['full', 'partial'].filter(type => counts[type]).map(type => {
+        const base = baseHoursFor(type, resource.id);
+        return `<div class="bulk-preview-row"><span>${pluralize(counts[type], `${type} day`)}</span>`
+          + `<strong>${formatHours(base)}h → ${formatHours(Math.max(0, roundToQuarter(base * percent / 100)))}h a day</strong></div>`;
+      });
+      effortNote.innerHTML = (lines.join('') || '<div class="bulk-preview-row"><span>No working days to change in this range.</span></div>')
+        + '<p class="option-note">Replaces any fine-tune on those days.</p>';
+    }
+
     const opts = readOpts(action);
     const sim = simulateAmendment(resource.id, from, to, action, opts);
     const personDiff = roundToQuarter(sim.person - before.person);
@@ -4234,6 +4388,20 @@ function parseHolidayList(text) {
   return { items, bad };
 }
 
+/** Every saved holiday in a year, by date. */
+function holidaysInYear(year) {
+  const list = [];
+  Object.entries(state.monthDataByKey).forEach(([key, md]) => {
+    if (!key.startsWith(`${year}-`)) return;
+    Object.entries(md.holidays).forEach(([dateStr, h]) => list.push({ dateStr, label: h.label }));
+  });
+  return list.sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+}
+
+function formatHolidayLine(h) {
+  return `${h.label} - ${h.dateStr.slice(8)}/${h.dateStr.slice(5, 7)}/${h.dateStr.slice(0, 4)}`;
+}
+
 function openSettingsModal() {
   const settings = getSettings();
   const monthData = getMonthData(getCurrentMonthKey());
@@ -4257,11 +4425,15 @@ function openSettingsModal() {
         </div>
       </fieldset>
       <fieldset class="settings-group">
-        <legend>Import public holidays</legend>
-        <label>Paste one holiday per line: name and date (day first)
-          <textarea name="holidayImport" rows="4" placeholder="Republic Day - 26/01/2027&#10;Holi - 22/03/2027&#10;Independence Day - 15/08/2027"></textarea>
+        <legend>Public holidays</legend>
+        <div class="settings-row">
+          <label>Year<select name="holidayYear"></select></label>
+          <div class="settings-readout" id="setHolidayCount"></div>
+        </div>
+        <label>One holiday per line, sorted by date. Add, change or delete lines, or paste a whole list, then save.
+          <textarea name="holidayList" rows="8" spellcheck="false" placeholder="Republic Day - 26/01/2027&#10;Holi - 22/03/2027&#10;Independence Day - 15/08/2027"></textarea>
         </label>
-        <p class="field-help" id="setHolidayReadout">Each date is filed under its own month when you save. A date already marked keeps its day and takes the new name.</p>
+        <p class="field-help" id="setHolidayReadout"></p>
       </fieldset>
       <fieldset class="settings-group">
         <legend>Defaults for new months</legend>
@@ -4369,13 +4541,59 @@ function openSettingsModal() {
     const partialPct = Number(f('partialDayPercent').value) || 0;
     card.querySelector('#setDayReadout').textContent = full > 0 ? `Partial day = ${formatHours(Math.round(full * partialPct / 100 * 1000) / 1000)}h` : '';
     card.querySelector('#setEffortReadout').textContent = full > 0 ? `Steps of ${formatPercent(25 / full)} (0.25h on a full day)` : '';
-    const pasted = f('holidayImport').value;
-    if (pasted.trim()) {
-      const { items, bad } = parseHolidayList(pasted);
-      const months = new Set(items.map(h => h.dateStr.slice(0, 7))).size;
-      card.querySelector('#setHolidayReadout').textContent = `${pluralize(items.length, 'holiday')} found across ${pluralize(months, 'month')}, added when you save.`
-        + (bad.length ? ` Not understood: ${bad.slice(0, 3).map(l => `"${l}"`).join(', ')}${bad.length > 3 ? ` and ${bad.length - 3} more` : ''}.` : '');
-    }
+    describeHolidayEdits();
+  }
+
+  /* ---- Public holidays: one editable list per year, saved back into each month ---- */
+  const yearSelect = f('holidayYear');
+  const holidayText = f('holidayList');
+  const holidayYears = new Set([currentYear - 1, currentYear, currentYear + 1]);
+  Object.values(state.monthDataByKey).forEach(md => Object.keys(md.holidays).forEach(d => holidayYears.add(Number(d.slice(0, 4)))));
+  yearSelect.innerHTML = [...holidayYears].sort((a, b) => a - b).map(y => `<option value="${y}">${y}</option>`).join('');
+  yearSelect.value = String(currentYear);
+  const savedText = year => holidaysInYear(year).map(formatHolidayLine).join('\n');
+  const holidayDrafts = {}; // year -> text, kept while switching years
+  let shownYear = currentYear;
+  holidayText.value = savedText(shownYear);
+  yearSelect.addEventListener('change', () => {
+    holidayDrafts[shownYear] = holidayText.value;
+    shownYear = Number(yearSelect.value);
+    holidayText.value = holidayDrafts[shownYear] ?? savedText(shownYear);
+    describeHolidayEdits();
+  });
+
+  /** What saving would do: the year's list replaces the saved one; lines dated in other years are added there. */
+  function planHolidays() {
+    holidayDrafts[shownYear] = holidayText.value;
+    const plan = { set: new Map(), remove: new Set(), bad: [], skipped: 0 };
+    Object.entries(holidayDrafts).forEach(([year, text]) => {
+      if (text === savedText(Number(year))) return; // untouched
+      const { items, bad } = parseHolidayList(text);
+      plan.bad.push(...bad);
+      const listed = new Set(items.map(h => h.dateStr));
+      holidaysInYear(Number(year)).forEach(h => { if (!listed.has(h.dateStr)) plan.remove.add(h.dateStr); });
+      items.forEach(h => { if (holidayOn(h.dateStr)?.label !== h.label) plan.set.set(h.dateStr, h.label); });
+    });
+    [...plan.set.keys(), ...plan.remove].forEach(d => {
+      if (isMonthLocked(d.slice(0, 7))) { plan.set.delete(d); plan.remove.delete(d); plan.skipped++; }
+    });
+    return plan;
+  }
+
+  function describeHolidayEdits() {
+    if (!yearSelect) return; // first fill() runs before the holiday fields are wired
+    const count = holidaysInYear(shownYear).length;
+    card.querySelector('#setHolidayCount').textContent = `${pluralize(count, 'holiday')} saved for ${shownYear}`;
+    const plan = planHolidays();
+    const added = [...plan.set.keys()].filter(d => !holidayOn(d)).length;
+    const parts = [];
+    if (added) parts.push(`${added} to add`);
+    if (plan.set.size - added) parts.push(`${plan.set.size - added} to rename`);
+    if (plan.remove.size) parts.push(`${plan.remove.size} to remove`);
+    let text = parts.length ? `On save: ${parts.join(', ')}.` : 'Each holiday is filed under its own month. Dates are day first: 26/01/2027, 2027-01-26 or 26 Jan 2027.';
+    if (plan.skipped) text += ` ${pluralize(plan.skipped, 'change')} in closed months will be skipped.`;
+    if (plan.bad.length) text += ` Not understood: ${plan.bad.slice(0, 3).map(l => `"${l}"`).join(', ')}${plan.bad.length > 3 ? ` and ${plan.bad.length - 3} more` : ''}.`;
+    card.querySelector('#setHolidayReadout').textContent = text;
   }
   form.addEventListener('input', updateReadouts);
   form.addEventListener('change', updateReadouts);
@@ -4424,12 +4642,21 @@ function openSettingsModal() {
       rates[input.dataset.rateId] = n;
     }
 
-    const imported = parseHolidayList(f('holidayImport').value).items;
+    const holidayPlan = planHolidays();
+    holidayText.setCustomValidity('');
+    if (holidayPlan.bad.length) {
+      holidayText.setCustomValidity(`Fix or delete the lines that aren't understood: ${holidayPlan.bad.slice(0, 3).join(' | ')}`);
+      holidayText.reportValidity();
+      return;
+    }
 
     pushUndo('Change settings');
-    imported.forEach(h => { getMonthData(h.dateStr.slice(0, 7)).holidays[h.dateStr] = { label: h.label }; });
-    monthData.target.baseHours = values.baseHours;
-    monthData.target.additionalHours = values.additionalHours;
+    holidayPlan.remove.forEach(d => { delete getMonthData(d.slice(0, 7)).holidays[d]; });
+    holidayPlan.set.forEach((label, d) => { getMonthData(d.slice(0, 7)).holidays[d] = { label }; });
+    if (!isMonthLocked()) {
+      monthData.target.baseHours = values.baseHours;
+      monthData.target.additionalHours = values.additionalHours;
+    }
     state.settings = normalizeSettings({
       fullDayHours: values.fullDayHours,
       partialDayPercent: values.partialDayPercent,
@@ -4446,12 +4673,17 @@ function openSettingsModal() {
     saveState();
     closeModal();
     renderAll();
-    showToast(imported.length ? `Settings saved · ${pluralize(imported.length, 'holiday')} added` : 'Settings saved', UNDO_TOAST);
+    const holidayChanges = holidayPlan.set.size + holidayPlan.remove.size;
+    showToast(holidayChanges ? `Settings saved · ${pluralize(holidayChanges, 'holiday change')}` : 'Settings saved', UNDO_TOAST);
   });
   card.querySelector('#settingsReset').addEventListener('click', () => fill(DEFAULT_SETTINGS, false));
   card.querySelector('#settingsCancel').addEventListener('click', closeModal);
 
   fill(settings, true);
+  if (isMonthLocked()) {
+    ['baseHours', 'additionalHours'].forEach(name => { f(name).disabled = true; });
+    card.querySelector('#setTargetReadout').textContent = 'Month closed';
+  }
   mountModal(card);
 }
 
@@ -4459,8 +4691,27 @@ document.getElementById('calcSettingsBtn').addEventListener('click', openSetting
 
 // Links anywhere in the page: data-open-settings opens Settings (the one place the target is set),
 // data-goto="<tab>" switches tabs (used by the Help tab).
+document.getElementById('lockMonthBtn').addEventListener('click', toggleMonthLock);
+
+// A tooltip that follows the cursor over anything with data-tip (the capacity bar's segments).
+const hoverTip = document.createElement('div');
+hoverTip.className = 'hover-tip';
+hoverTip.hidden = true;
+document.body.appendChild(hoverTip);
+document.addEventListener('mousemove', e => {
+  const target = e.target instanceof Element ? e.target.closest('[data-tip]') : null;
+  if (!target) { hoverTip.hidden = true; return; }
+  hoverTip.textContent = target.dataset.tip;
+  hoverTip.hidden = false;
+  const x = Math.min(e.clientX + 14, window.innerWidth - hoverTip.offsetWidth - 8);
+  const y = e.clientY + 18 + hoverTip.offsetHeight > window.innerHeight ? e.clientY - hoverTip.offsetHeight - 10 : e.clientY + 18;
+  hoverTip.style.left = `${x}px`;
+  hoverTip.style.top = `${y}px`;
+});
+
 document.addEventListener('click', e => {
   if (e.target.closest('[data-open-settings]')) { openSettingsModal(); return; }
+  if (e.target.closest('[data-toggle-lock]')) { toggleMonthLock(); return; }
   const goto = e.target.closest('[data-goto]');
   if (goto) {
     setActiveTab(goto.dataset.goto);
@@ -4667,109 +4918,131 @@ function csvCell(value) {
   return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
 }
 
-/** Per-day, per-resource breakdown plus per-person, weekly and summary sections, for handing to finance. */
-function buildMonthCsv() {
+/** Everything both reports need for the month in view, computed once. */
+function buildMonthReport() {
   const capacity = computeMonthCapacity(currentYear, currentMonth);
   const monthData = getMonthData(capacity.monthKey);
   const matrix = buildDayMatrix(capacity);
   const days = summarizeDays(matrix, capacity);
-  const resources = matrix.resources;
   const targetTotal = getTargetTotal(monthData);
+  const pace = computePace(capacity, targetTotal);
   const targets = getResourceTargets(monthData);
-  const showValue = hasRates();
+  const people = matrix.rows.map(row => {
+    const st = summarizeRow(row, capacity, null);
+    const override = getResourceOverride(capacity.monthKey, row.resource.id);
+    const target = typeof targets[row.resource.id] === 'number' ? targets[row.resource.id] : null;
+    const rate = getRate(row.resource.id);
+    return {
+      resource: row.resource, row, st, target, rate,
+      billing: override.unbillableMonth ? 'Unbillable' : (override.month === 'partial' ? 'Partial' : 'Full'),
+      dayHours: fullDayHours(row.resource.id),
+      billingHours: override.month === 'partial' ? partialDayHours(row.resource.id) : fullDayHours(row.resource.id),
+      variance: target == null ? null : roundToQuarter(st.billableHours - target),
+      value: rate == null ? null : st.billableHours * rate,
+      assigned: row.resource.startDate || row.resource.endDate ? `${row.resource.startDate || '…'} to ${row.resource.endDate || 'ongoing'}` : 'Ongoing'
+    };
+  });
+  const team = sumStats(people.map(p => p.st));
+  const weeks = capacity.weeks.map((week, idx) => {
+    const inMonth = week.filter(d => d.getMonth() === currentMonth);
+    if (!inMonth.length) return null;
+    const num = idx + 1;
+    const workingDays = capacity.orderedDates.filter(d => d.weekNum === num && !d.isWeekend && !d.isHoliday).length;
+    const planned = roundToQuarter(capacity.weekTotals[num] || 0);
+    const pacePlan = toQuarterHour(workingDays * pace.avgTarget);
+    return { num, start: inMonth[0], end: inMonth[inMonth.length - 1], workingDays, planned, pace: pacePlan, diff: toQuarterHour(planned - pacePlan) };
+  }).filter(Boolean);
+  const leaves = collectLeaveRanges(capacity.orderedDates[0].dateStr, capacity.orderedDates[capacity.orderedDates.length - 1].dateStr);
+  const holidays = capacity.orderedDates.filter(d => d.isHoliday).map(d => ({ day: d, label: monthData.holidays[d.dateStr].label, cost: holidayCost(d.dateStr) }));
+  const value = people.reduce((sum, p) => sum + (p.value || 0), 0);
+  return {
+    capacity, monthData, matrix, days, targetTotal, targetRounded: roundTarget(targetTotal), pace, people, team, weeks, leaves, holidays,
+    value, showValue: hasRates(), monthLabel: formatMonthLabel(currentYear, currentMonth), locked: isMonthLocked(capacity.monthKey),
+    gap: roundToQuarter(capacity.grandTotal - targetTotal)
+  };
+}
+
+/** The month as a spreadsheet for finance: summary, per person, every day, weeks, leave and holidays. */
+function buildMonthCsv() {
+  const r = buildMonthReport();
+  const { capacity, monthData, people, team } = r;
+  const settings = getSettings();
+  const pct = v => (v == null ? '' : Math.round(v * 100));
   const rows = [];
+  const section = title => { rows.push([]); rows.push([title.toUpperCase()]); };
 
-  rows.push([`Resource Planner — ${formatMonthLabel(currentYear, currentMonth)}`]);
-  rows.push([`Full day ${formatHours(fullDayHours())}h, partial day ${formatHours(partialDayHours())}h`]);
-  rows.push([]);
-  rows.push(['Date', 'Day', 'Week', 'Type', ...resources.map(r => r.name), 'Total', 'Working', 'On leave', 'Leave hours lost', 'Notes']);
+  rows.push([`Resource Planner: ${r.monthLabel}`]);
+  rows.push(['Generated', new Date().toLocaleString('en-GB')]);
+  rows.push(['Month status', r.locked ? 'Closed (final)' : 'Open']);
+  rows.push(['Team day', `Full ${formatHours(settings.fullDayHours)}h, partial ${settings.partialDayPercent}% of a person's full day`]);
 
+  section('Summary');
+  rows.push(['Planned billable hours', formatHours(capacity.grandTotal)]);
+  rows.push(['Target (base + additional)', formatHours(r.targetTotal), `${formatHours(monthData.target.baseHours)} + ${formatHours(monthData.target.additionalHours)}`]);
+  rows.push([`Target rounded to ${settings.targetRoundingStep}h`, formatHours(r.targetRounded)]);
+  rows.push(['Gap to target', formatHours(r.gap)]);
+  rows.push(['Allocated hours (Full/Partial days)', formatHours(team.allocHours)]);
+  rows.push(['Team utilization %', pct(team.utilization), `goal ${settings.utilizationGoal}%`]);
+  rows.push(['Working days', capacity.workingDayCount]);
+  rows.push(['Public holidays', capacity.holidayCount, `${formatHours(team.holidayHours)}h of team billing`]);
+  rows.push(['Leave days', team.leaveDays, `${formatHours(team.leaveHours)}h lost`]);
+  rows.push(['Unbillable person-days', team.unbillableDays, `${formatHours(team.unbillableHours)}h`]);
+  rows.push(['Weekend overtime hours', formatHours(team.otHours)]);
+  rows.push(['Net fine-tunes (hours)', formatHours(team.fineTuneNet)]);
+  if (r.showValue) rows.push([`Billable value${settings.currency ? ` (${settings.currency})` : ''}`, Math.round(r.value)]);
+
+  section('Per person');
+  rows.push(['Person', 'On project', 'Billing default', 'Billing day h', 'Full day h', 'Available days', 'Days worked', 'Full days', 'Partial days',
+    'Allocated h', 'Billable h', 'Utilization %', 'Leave days', 'Leave h lost', 'Leave types', 'Holidays', 'Unbillable days',
+    'Weekend OT h', 'Fine-tunes h', 'Avg h / day worked', 'Target h', 'Variance h', 'Share of team %', ...(r.showValue ? ['Rate', 'Value'] : [])]);
+  people.forEach(p => {
+    const st = p.st;
+    rows.push([p.resource.name, p.assigned, p.billing, formatHours(p.billingHours), formatHours(p.dayHours), st.availableDays, st.workedDays, st.fullDays, st.partialDays,
+      formatHours(st.allocHours), formatHours(st.billableHours), pct(st.utilization), st.leaveDays, formatHours(st.leaveHours),
+      Array.from(st.leaveGroups.values()).map(g => `${g.label} x${g.dates.length}`).join('; '), st.holidayDays, st.unbillableDays,
+      formatHours(st.otHours), formatHours(st.fineTuneNet), formatAvg(st.avgPerDay),
+      p.target == null ? '' : formatHours(p.target), p.variance == null ? '' : formatHours(p.variance),
+      capacity.grandTotal ? Math.round((st.billableHours / capacity.grandTotal) * 1000) / 10 : '',
+      ...(r.showValue ? [p.rate == null ? '' : p.rate, p.value == null ? '' : Math.round(p.value)] : [])]);
+  });
+  rows.push(['Team', '', '', '', '', team.availableDays, team.workedDays, team.fullDays, team.partialDays, formatHours(team.allocHours),
+    formatHours(team.billableHours), pct(team.utilization), team.leaveDays, formatHours(team.leaveHours), '', team.holidayDays,
+    team.unbillableDays, formatHours(team.otHours), formatHours(team.fineTuneNet), '', '', '', 100, ...(r.showValue ? ['', Math.round(r.value)] : [])]);
+
+  section('Day by day (hours; L = leave, H = holiday, U = unbillable)');
+  rows.push(['Date', 'Day', 'Week', 'Type', ...people.map(p => p.resource.name), 'Total', 'Target pace', 'People working', 'On leave', 'Leave h lost', 'Notes']);
   capacity.orderedDates.forEach((day, i) => {
     const holiday = monthData.holidays[day.dateStr];
-    const type = holiday ? 'Public holiday' : (day.isWeekend ? 'Weekend' : 'Working day');
-    const notes = [];
-    if (holiday) notes.push(holiday.label);
-
-    const perResource = matrix.rows.map(row => {
-      const result = row.cells[i];
-      if (result.status === 'leave') notes.push(`${row.resource.name}: leave (${result.label || 'Leave'})`);
-      else if (result.status === 'unbillable') notes.push(`${row.resource.name}: unbillable`);
-      else if (result.status === 'unassigned') notes.push(`${row.resource.name}: not assigned`);
-      return formatHours(result.hours);
+    const notes = holiday ? [holiday.label] : [];
+    const cells = people.map(p => {
+      const c = p.row.cells[i];
+      if (c.status === 'leave') { notes.push(`${p.resource.name}: ${c.label || 'Leave'}`); return 'L'; }
+      if (c.status === 'holiday') return 'H';
+      if (c.status === 'unbillable') return 'U';
+      if (c.status === 'working' && c.adjustment) notes.push(`${p.resource.name}: fine-tuned ${formatSigned(c.adjustment)}h`);
+      return c.hours ? formatHours(c.hours) : '';
     });
-
-    rows.push([
-      day.dateStr,
-      day.dateObj.toLocaleDateString('en-US', { weekday: 'short' }),
-      day.weekNum,
-      type,
-      ...perResource,
-      formatHours(day.total),
-      days[i].working,
-      days[i].onLeave.length,
-      formatHours(days[i].leaveHours),
-      notes.join('; ')
-    ]);
+    const isWorking = !day.isWeekend && !day.isHoliday;
+    rows.push([day.dateStr, day.dateObj.toLocaleDateString('en-GB', { weekday: 'short' }), day.weekNum,
+      holiday ? 'Public holiday' : (day.isWeekend ? 'Weekend' : 'Working day'), ...cells, formatHours(day.total),
+      isWorking ? formatAvg(r.pace.avgTarget) : '', r.days[i].working, r.days[i].onLeave.length, formatHours(r.days[i].leaveHours), notes.join('; ')]);
   });
+  rows.push(['Total', '', '', '', ...people.map(p => formatHours(p.st.billableHours)), formatHours(capacity.grandTotal), formatHours(r.targetTotal), '', team.leaveDays, formatHours(team.leaveHours), '']);
 
-  const monthStats = matrix.rows.map(row => summarizeRow(row, capacity, null));
-  const team = sumStats(monthStats);
-  rows.push(['Total', '', '', '', ...monthStats.map(st => formatHours(st.billableHours)), formatHours(capacity.grandTotal),
-    '', team.leaveDays, formatHours(team.leaveHours), '']);
+  section('Weeks');
+  rows.push(['Week', 'Dates', 'Working days', ...people.map(p => p.resource.name), 'Team', 'Target pace', 'Vs pace']);
+  r.weeks.forEach(w => rows.push([`Week ${w.num}`, `${formatShortDate(w.start)} - ${formatShortDate(w.end)}`, w.workingDays,
+    ...people.map(p => formatHours(roundToQuarter(capacity.resourceWeekTotals[p.resource.id][w.num] || 0))), formatHours(w.planned), formatHours(w.pace), formatHours(w.diff)]));
 
-  rows.push([]);
-  rows.push(['Per person']);
-  rows.push(['Person', 'Available days', 'Days worked', 'Full days', 'Partial days', 'Leave days', 'Leave hours lost',
-    'Leave types', 'Unbillable days', 'Weekend OT hours', 'Billable hours', 'Avg hours / day worked', 'Utilization %',
-    'Target', 'Variance', ...(showValue ? ['Rate', 'Value'] : [])]);
-  monthStats.forEach((st, idx) => {
-    const resource = resources[idx];
-    const target = typeof targets[resource.id] === 'number' ? targets[resource.id] : null;
-    const rate = getRate(resource.id);
-    rows.push([
-      resource.name, st.availableDays, st.workedDays, st.fullDays, st.partialDays, st.leaveDays, formatHours(st.leaveHours),
-      Array.from(st.leaveGroups.values()).map(g => `${g.label} x${g.dates.length}`).join('; '),
-      st.unbillableDays, formatHours(st.otHours), formatHours(st.billableHours), formatAvg(st.avgPerDay),
-      st.utilization == null ? '' : Math.round(st.utilization * 100),
-      target == null ? '' : formatHours(target),
-      target == null ? '' : formatHours(roundToQuarter(st.billableHours - target)),
-      ...(showValue ? [rate == null ? '' : rate, rate == null ? '' : Math.round(st.billableHours * rate)] : [])
-    ]);
-  });
+  section('Leave');
+  rows.push(['Person', 'Type', 'From', 'To', 'Working days']);
+  r.leaves.forEach(l => rows.push([l.resource.name, l.label, l.start, l.end, l.workingDays]));
+  if (!r.leaves.length) rows.push(['None this month']);
 
-  rows.push([]);
-  rows.push(['Weekly breakdown']);
-  rows.push(['Week', 'Dates', 'Planned hours']);
-  capacity.weeks.forEach((week, idx) => {
-    const inMonthDays = week.filter(d => d.getMonth() === currentMonth);
-    if (!inMonthDays.length) return;
-    rows.push([
-      `Week ${idx + 1}`,
-      `${formatShortDate(inMonthDays[0])} – ${formatShortDate(inMonthDays[inMonthDays.length - 1])}`,
-      formatHours(capacity.weekTotals[idx + 1] || 0)
-    ]);
-  });
-
-  rows.push([]);
-  rows.push(['Summary']);
-  rows.push(['Planned capacity', formatHours(capacity.grandTotal)]);
-  rows.push(['Target (exact)', formatHours(targetTotal)]);
-  rows.push([`Target (rounded to ${getSettings().targetRoundingStep})`, formatHours(roundTarget(targetTotal))]);
-  rows.push(['Surplus vs. exact target', formatHours(roundToQuarter(capacity.grandTotal - targetTotal))]);
-  rows.push(['Team utilization %', team.utilization == null ? '' : Math.round(team.utilization * 100)]);
-  rows.push(['Working days', capacity.workingDayCount]);
-  rows.push(['Public holidays', capacity.holidayCount]);
-  rows.push(['Leave days', team.leaveDays]);
-  rows.push(['Leave hours lost', formatHours(team.leaveHours)]);
-  rows.push(['Unbillable person-days', team.unbillableDays]);
-  rows.push(['Weekend overtime hours', formatHours(team.otHours)]);
-  if (showValue) {
-    const value = monthStats.reduce((a, st, idx) => {
-      const rate = getRate(resources[idx].id);
-      return a + (rate == null ? 0 : st.billableHours * rate);
-    }, 0);
-    rows.push([`Billable value${getSettings().currency ? ` (${getSettings().currency})` : ''}`, Math.round(value)]);
-  }
+  section('Public holidays');
+  rows.push(['Date', 'Holiday', 'Team billing h']);
+  r.holidays.forEach(h => rows.push([h.day.dateStr, h.label, h.day.isWeekend ? 0 : formatHours(h.cost)]));
+  if (!r.holidays.length) rows.push(['None this month']);
 
   return rows.map(row => row.map(csvCell).join(',')).join('\r\n');
 }
@@ -4780,182 +5053,176 @@ document.getElementById('exportCsvBtn').addEventListener('click', () => {
   showToast('CSV exported');
 });
 
+// A4 landscape is 297 × 210mm; with 8mm margins the page holds 281 × 194mm. The report is laid out
+// at that width and scaled down (never up) so it always prints on exactly one page.
 const REPORT_CSS = `
-@page { size: A4 landscape; margin: 10mm; }
+@page { size: A4 landscape; margin: 8mm; }
 * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-body { margin: 0; padding: 24px; font: 11px/1.45 Inter, sans-serif; color: #171C2C; background: #fff; }
-.toolbar { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+html, body { margin: 0; background: #E9ECF2; }
+body { font: 10px/1.35 Inter, sans-serif; color: #171C2C; }
+.toolbar { display: flex; justify-content: center; gap: 12px; align-items: center; padding: 12px; color: #5B6478; font-size: 12px; }
 .toolbar button { font: 600 13px Inter, sans-serif; padding: 8px 16px; border: 0; border-radius: 8px; background: #4A46E8; color: #fff; cursor: pointer; }
-@media print { body { padding: 0; } .toolbar { display: none; } }
-header { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; border-bottom: 3px solid #4A46E8; padding-bottom: 10px; margin-bottom: 14px; }
-h1 { font: 700 22px 'Space Grotesk', sans-serif; margin: 0; }
-h2 { font: 600 13px 'Space Grotesk', sans-serif; margin: 18px 0 6px; }
+.sheet { width: 281mm; height: 193mm; margin: 0 auto 24px; background: #fff; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,.12); }
+#page { width: 281mm; padding: 0; transform-origin: top left; }
+@media print {
+  html, body { background: #fff; }
+  .toolbar { display: none; }
+  .sheet { margin: 0; box-shadow: none; page-break-after: avoid; break-after: avoid; }
+}
+header { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; border-bottom: 2.5px solid #4A46E8; padding-bottom: 6px; margin-bottom: 8px; }
+h1 { font: 700 18px 'Space Grotesk', sans-serif; margin: 0; }
+h2 { font: 600 11px 'Space Grotesk', sans-serif; margin: 9px 0 4px; color: #2D2A78; }
 .muted { color: #5B6478; }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); grid-auto-flow: column; gap: 8px; }
-.card { border: 1px solid #E1E5EC; border-radius: 8px; padding: 8px 10px; background: #F4F6FA; }
-.card .l { font-size: 9px; text-transform: uppercase; letter-spacing: .05em; color: #5B6478; }
-.card .v { font: 600 17px 'IBM Plex Mono', monospace; }
+.tag { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 99px; font: 600 9px Inter, sans-serif; vertical-align: middle; }
+.tag.closed { background: #FBECD8; color: #9A5A12; } .tag.open { background: #ECEBFF; color: #4A46E8; }
+.cards { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 6px; }
+.card { border: 1px solid #E1E5EC; border-radius: 6px; padding: 5px 8px; background: #F4F6FA; }
+.card .l { font-size: 8px; text-transform: uppercase; letter-spacing: .05em; color: #5B6478; }
+.card .v { font: 600 15px 'IBM Plex Mono', monospace; }
+.card .s { font-size: 8.5px; color: #5B6478; }
 .pos { color: #0B8A7C; } .neg { color: #C0294F; }
 table { border-collapse: collapse; width: 100%; }
-tr { break-inside: avoid; }
-th, td { border: 1px solid #E1E5EC; padding: 4px 6px; text-align: left; }
-thead th { background: #F4F6FA; color: #5B6478; font-weight: 600; }
-.num { text-align: right; font-family: 'IBM Plex Mono', monospace; }
+th, td { border: 1px solid #E1E5EC; padding: 2.5px 5px; text-align: left; }
+thead th { background: #F4F6FA; color: #5B6478; font-weight: 600; font-size: 8.5px; }
+.num { text-align: right; font-family: 'IBM Plex Mono', monospace; white-space: nowrap; }
 .grid { table-layout: fixed; }
-.grid th, .grid td { padding: 3px 0; text-align: center; font: 500 9px 'IBM Plex Mono', monospace; }
-.grid .name { text-align: left; padding: 3px 6px; font: 600 10px Inter, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid th, .grid td { padding: 2px 0; text-align: center; font: 500 8px 'IBM Plex Mono', monospace; }
+.grid .name { text-align: left; padding: 2px 5px; font: 600 9px Inter, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .grid .we { background: #EEF0F4; color: #8B93A6; }
-.grid .hol { background: #E2E5EC; color: #5B6478; font-weight: 700; }
+.grid .hol { background: #E1F1FB; color: #0B6E9E; font-weight: 700; }
 .grid .f { background: #DEF7F1; color: #0B6E63; }
 .grid .p { background: #FBECD8; color: #9A5A12; }
+.grid .adj { box-shadow: inset 0 -2px 0 #4A46E8; }
 .grid .lv { background: #FCE3EA; color: #C0294F; font-weight: 700; }
-.grid .ub { color: #8B93A6; }
+.grid .ub, .grid .na { color: #8B93A6; }
 .grid .tot { background: #ECEBFF; font-weight: 700; }
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
-.legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; color: #5B6478; font-size: 10px; }
-.legend i { display: inline-block; min-width: 18px; padding: 1px 3px; margin-right: 5px; border-radius: 3px; text-align: center; font: 700 9px 'IBM Plex Mono', monospace; font-style: normal; }
-.split { display: grid; grid-template-columns: 1fr 2fr; gap: 16px; }
-footer { margin-top: 18px; padding-top: 8px; border-top: 1px solid #E1E5EC; color: #8B93A6; font-size: 9.5px; display: flex; justify-content: space-between; }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+.legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; color: #5B6478; font-size: 8.5px; }
+.legend i { display: inline-block; min-width: 16px; padding: 0 3px; margin-right: 4px; border-radius: 3px; text-align: center; font: 700 8px 'IBM Plex Mono', monospace; font-style: normal; }
+.split { display: grid; grid-template-columns: 1.15fr 1fr 0.8fr; gap: 10px; }
+footer { margin-top: 8px; padding-top: 5px; border-top: 1px solid #E1E5EC; color: #8B93A6; font-size: 8px; display: flex; justify-content: space-between; }
 `;
 
-/** Printable month report: per-resource daily billing grid, leaves and holidays — saved as PDF via the print dialog. */
+/** Printable one-page billing report for the month in view, saved as PDF from the print dialog. */
 function buildMonthReportHtml() {
-  const capacity = computeMonthCapacity(currentYear, currentMonth);
-  const monthData = getMonthData(capacity.monthKey);
-  const monthLabel = formatMonthLabel(currentYear, currentMonth);
-  const resources = state.resourceList.filter(r => isResourceActiveInMonth(r, currentYear, currentMonth));
-  const targetTotal = getTargetTotal(monthData);
-  const surplus = roundToQuarter(capacity.grandTotal - targetTotal);
-  const longDate = d => d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-  const matrix = buildDayMatrix(capacity);
-  const targets = getResourceTargets(monthData);
-  const showValue = hasRates();
-  let teamValue = 0;
+  const r = buildMonthReport();
+  const { capacity, monthData, people, team, showValue } = r;
+  const settings = getSettings();
+  const pct = v => (v == null ? '—' : `${Math.round(v * 100)}%`);
+  const signed = v => `${v >= 0 ? '+' : ''}${formatHours(v)}`;
+  const shortD = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+
+  const cards = [
+    ['Planned billable', `${formatHours(capacity.grandTotal)}h`, `${pct(r.targetTotal ? capacity.grandTotal / r.targetTotal : null)} of target`, ''],
+    ['Target', `${formatHours(r.targetTotal)}h`, `${formatHours(monthData.target.baseHours)} base + ${formatHours(monthData.target.additionalHours)} additional`, ''],
+    ['Gap to target', `${signed(r.gap)}h`, r.targetRounded !== r.targetTotal ? `rounded target ${formatHours(r.targetRounded)}h` : (r.gap >= 0 ? 'on target' : 'short'), r.gap >= 0 ? 'pos' : 'neg'],
+    ['Team utilization', pct(team.utilization), `${formatHours(team.billableHours)}h of ${formatHours(team.allocHours)}h allocated · goal ${settings.utilizationGoal}%`, ''],
+    ['Leave', `${team.leaveDays}d`, `${formatHours(team.leaveHours)}h of billing lost`, ''],
+    ['Calendar', `${capacity.workingDayCount} days`, `${pluralize(capacity.holidayCount, 'holiday')} · ${formatHours(team.otHours)}h weekend OT`, ''],
+    ['Team', `${people.length}`, `${team.unbillableDays} unbillable person-days`, ''],
+    ...(showValue ? [['Billable value', escapeHtml(formatMoney(r.value)), grandAvg(r.value, capacity.grandTotal), '']] : [])
+  ];
+  function grandAvg(value, hours) { return hours ? `avg ${escapeHtml(formatMoney(value / hours))}/h` : ''; }
 
   const headCells = capacity.orderedDates.map(day => {
     const cls = day.isHoliday ? 'hol' : (day.isWeekend ? 'we' : '');
-    const title = day.isHoliday ? ` title="${escapeAttr(monthData.holidays[day.dateStr].label)}"` : '';
-    return `<th class="${cls}"${title}>${day.dateObj.getDate()}<br>${day.dateObj.toLocaleDateString('en-US', { weekday: 'narrow' })}</th>`;
+    return `<th class="${cls}">${day.dateObj.getDate()}<br>${day.dateObj.toLocaleDateString('en-GB', { weekday: 'narrow' })}</th>`;
   }).join('');
-
-  const leaveGroups = new Map(); // "resourceId|label" -> { resource, label, dates[] }
-  const summaryRows = [];
-  const gridRows = resources.map(resource => {
-    const counts = { full: 0, partial: 0, leave: 0, holiday: 0, unbillable: 0 };
-    let total = 0;
-    const cells = capacity.orderedDates.map(day => {
-      const weekNum = getWeekNumberForDate(day.dateObj, capacity.weeks);
-      const result = computeResourceDay(capacity.monthKey, resource.id, day.dateObj, weekNum);
-      total += result.hours;
-      if (result.status === 'working') {
-        counts[result.billingType]++;
-        return `<td class="${result.billingType === 'full' ? 'f' : 'p'}">${formatHours(result.hours)}</td>`;
-      }
-      if (result.status === 'leave') {
-        counts.leave++;
-        const key = `${resource.id}|${result.label}`;
-        if (!leaveGroups.has(key)) leaveGroups.set(key, { resource, label: result.label, dates: [] });
-        leaveGroups.get(key).dates.push(day.dateObj);
-        return '<td class="lv">L</td>';
-      }
-      if (result.status === 'holiday') {
-        if (!day.isWeekend) counts.holiday++;
-        return '<td class="hol">H</td>';
-      }
-      if (result.status === 'unbillable' && !day.isWeekend) counts.unbillable++;
+  const gridRows = people.map(p => {
+    const cells = p.row.cells.map((c, i) => {
+      const day = capacity.orderedDates[i];
+      if (c.status === 'working') return `<td class="${day.isWeekend ? 'f' : (c.billingType === 'full' ? 'f' : 'p')}${c.adjustment ? ' adj' : ''}">${formatHours(c.hours)}</td>`;
+      if (c.status === 'leave') return '<td class="lv">L</td>';
+      if (c.status === 'holiday') return '<td class="hol">H</td>';
       if (day.isWeekend) return '<td class="we"></td>';
-      return result.status === 'unbillable' ? '<td class="ub">U</td>' : '<td class="ub">–</td>';
+      if (c.status === 'unbillable') return '<td class="ub">U</td>';
+      return '<td class="na">–</td>';
     }).join('');
+    return `<tr><td class="name">${escapeHtml(p.resource.name)}</td>${cells}<td class="tot">${formatHours(p.st.billableHours)}</td><td class="tot">${pct(p.st.utilization)}</td></tr>`;
+  }).join('');
+  const dayTotals = capacity.orderedDates.map(day => `<td class="${day.isHoliday ? 'hol' : (day.isWeekend ? 'we' : 'tot')}">${day.total ? formatHours(day.total) : ''}</td>`).join('');
 
-    const assigned = resource.startDate || resource.endDate
-      ? `${resource.startDate || '…'} → ${resource.endDate || 'ongoing'}` : 'Ongoing';
-    const st = summarizeRow(matrix.byId.get(resource.id), capacity, null);
-    const target = typeof targets[resource.id] === 'number' ? targets[resource.id] : null;
-    const variance = target == null ? null : roundToQuarter(st.billableHours - target);
-    const rate = getRate(resource.id);
-    if (rate != null) teamValue += st.billableHours * rate;
-    summaryRows.push(`<tr>
-      <td><span class="dot" style="background:${getResourceColor(resource.id)}"></span>${escapeHtml(resource.name)}</td>
-      <td>${assigned}</td>
-      <td class="num">${counts.full}</td><td class="num">${counts.partial}</td>
-      <td class="num">${counts.leave}</td><td class="num">${formatHours(st.leaveHours)}</td><td class="num">${counts.holiday}</td><td class="num">${counts.unbillable}</td>
-      <td class="num">${formatHours(st.otHours)}</td>
-      <td class="num">${st.utilization == null ? '—' : Math.round(st.utilization * 100) + '%'}</td>
-      <td class="num"><strong>${formatHours(total)}h</strong></td>
-      <td class="num">${target == null ? '—' : formatHours(target)}</td>
-      <td class="num ${variance == null ? '' : (variance >= 0 ? 'pos' : 'neg')}">${variance == null ? '—' : (variance >= 0 ? '+' : '') + formatHours(variance)}</td>
-      ${showValue ? `<td class="num">${rate == null ? '—' : escapeHtml(formatMoney(st.billableHours * rate))}</td>` : ''}
-    </tr>`);
-    return `<tr><td class="name">${escapeHtml(resource.name)}</td>${cells}<td class="tot">${formatHours(total)}</td></tr>`;
+  const personRows = people.map(p => {
+    const st = p.st;
+    return `<tr><td><span class="dot" style="background:${getResourceColor(p.resource.id)}"></span>${escapeHtml(p.resource.name)}</td>
+      <td>${p.billing}${p.billing === 'Unbillable' ? '' : ` · ${formatHours(p.billingHours)}h/day`}</td><td>${escapeHtml(p.assigned)}</td>
+      <td class="num">${st.workedDays}/${st.availableDays}</td><td class="num">${st.fullDays}/${st.partialDays}</td>
+      <td class="num">${formatHours(st.allocHours)}</td><td class="num"><strong>${formatHours(st.billableHours)}</strong></td><td class="num">${pct(st.utilization)}</td>
+      <td class="num">${st.leaveDays}d · ${formatHours(st.leaveHours)}h</td><td class="num">${st.unbillableDays}</td><td class="num">${formatHours(st.otHours)}</td>
+      <td class="num">${formatHours(st.fineTuneNet)}</td>
+      <td class="num">${p.target == null ? '—' : formatHours(p.target)}</td>
+      <td class="num ${p.variance == null ? '' : (p.variance >= 0 ? 'pos' : 'neg')}">${p.variance == null ? '—' : signed(p.variance)}</td>
+      ${showValue ? `<td class="num">${p.value == null ? '—' : escapeHtml(formatMoney(p.value))}</td>` : ''}</tr>`;
   }).join('');
 
-  const dayTotalCells = capacity.orderedDates.map(day =>
-    `<td class="${day.isHoliday ? 'hol' : (day.isWeekend ? 'we' : 'tot')}">${day.total ? formatHours(day.total) : ''}</td>`).join('');
-
-  const holidayRows = capacity.orderedDates.filter(d => d.isHoliday).map(d =>
-    `<tr><td>${longDate(d.dateObj)}</td><td>${escapeHtml(monthData.holidays[d.dateStr].label)}</td></tr>`).join('');
-
-  const leaveRows = Array.from(leaveGroups.values()).map(g =>
-    `<tr><td><span class="dot" style="background:${getResourceColor(g.resource.id)}"></span>${escapeHtml(g.resource.name)}</td>
-      <td>${escapeHtml(g.label || 'Leave')}</td><td>${g.dates.map(longDate).join(' · ')}</td><td class="num">${g.dates.length}</td></tr>`).join('');
-
-  const cards = [
-    ['Billable hours', formatHours(capacity.grandTotal), ''],
-    ['Target', formatHours(targetTotal), ''],
-    ['Vs. target', (surplus >= 0 ? '+' : '') + formatHours(surplus), surplus >= 0 ? 'pos' : 'neg'],
-    ['Working days', capacity.workingDayCount, ''],
-    ['Public holidays', capacity.holidayCount, ''],
-    ['Leave days', capacity.leaveInstanceCount, ''],
-    ...(showValue ? [['Billable value', escapeHtml(formatMoney(teamValue)), '']] : [])
-  ].map(([l, v, cls]) => `<div class="card"><div class="l">${l}</div><div class="v ${cls}">${v}</div></div>`).join('');
-
-  const generatedAt = new Date().toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  const weekRows = r.weeks.map(w => `<tr><td>W${w.num} · ${shortD(w.start)}–${shortD(w.end)}</td>
+    <td class="num">${w.workingDays}</td><td class="num">${formatHours(w.planned)}</td><td class="num">${formatHours(w.pace)}</td>
+    <td class="num ${w.diff >= 0 ? 'pos' : 'neg'}">${signed(w.diff)}</td></tr>`).join('');
+  // One row per person, so the table stays as short as the team however much leave there is.
+  const leaveRows = people.filter(p => p.st.leaveDays).map(p => {
+    const ranges = r.leaves.filter(l => l.resource.id === p.resource.id && l.workingDays)
+      .map(l => `${escapeHtml(l.label)} ${escapeHtml(formatRange(l.start, l.end).replace(/(Mon|Tue|Wed|Thu|Fri|Sat|Sun), /g, ''))}`);
+    return `<tr><td><span class="dot" style="background:${getResourceColor(p.resource.id)}"></span>${escapeHtml(p.resource.name)}</td>
+      <td>${ranges.join(' · ')}</td><td class="num">${p.st.leaveDays}d · ${formatHours(p.st.leaveHours)}h</td></tr>`;
+  }).join('');
+  const holidayRows = r.holidays.map(h => `<tr><td>${shortD(h.day.dateObj)}</td><td>${escapeHtml(h.label)}</td><td class="num">${h.day.isWeekend ? 'weekend' : formatHours(h.cost) + 'h'}</td></tr>`).join('');
+  const generatedAt = new Date().toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
 
   return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
-<title>Resource billing - ${monthLabel}</title>
+<title>Resource billing - ${r.monthLabel}</title>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
 <style>${REPORT_CSS}</style></head><body>
-<div class="toolbar"><button type="button" onclick="print()">Print / Save as PDF</button></div>
+<div class="toolbar"><span>One A4 landscape page. In the print dialog choose "Save as PDF".</span><button type="button" onclick="print()">Print / Save as PDF</button></div>
+<div class="sheet"><div id="page">
 <header>
-  <div><h1>Resource billing — ${monthLabel}</h1><div class="muted">Planned billable hours per resource, per day</div></div>
+  <div><h1>Resource billing — ${r.monthLabel}<span class="tag ${r.locked ? 'closed' : 'open'}">${r.locked ? 'Closed · final' : 'Open · plan'}</span></h1>
+    <div class="muted">Planned billable hours per person per day. Full day ${formatHours(settings.fullDayHours)}h, partial ${settings.partialDayPercent}% of a person's day.</div></div>
   <div class="muted">Generated ${generatedAt}</div>
 </header>
-<div class="cards">${cards}</div>
+<div class="cards" style="--n:${cards.length}">${cards.map(([l, v, sub, cls]) => `<div class="card"><div class="l">${l}</div><div class="v ${cls}">${v}</div><div class="s">${sub}</div></div>`).join('')}</div>
 
-<h2>Daily billing by resource (hours)</h2>
+<h2>Daily billing by person (hours)</h2>
 <table class="grid">
-  <colgroup><col style="width:34mm">${capacity.orderedDates.map(() => '<col>').join('')}<col style="width:14mm"></colgroup>
-  <thead><tr><th class="name">Resource</th>${headCells}<th class="tot">Total</th></tr></thead>
-  <tbody>${gridRows || `<tr><td class="name" colspan="${capacity.orderedDates.length + 2}">No resources assigned this month.</td></tr>`}</tbody>
-  <tfoot><tr><td class="name">Daily total</td>${dayTotalCells}<td class="tot">${formatHours(capacity.grandTotal)}</td></tr></tfoot>
+  <colgroup><col style="width:30mm">${capacity.orderedDates.map(() => '<col>').join('')}<col style="width:11mm"><col style="width:10mm"></colgroup>
+  <thead><tr><th class="name">Person</th>${headCells}<th class="tot">Total</th><th class="tot">Util</th></tr></thead>
+  <tbody>${gridRows || `<tr><td class="name" colspan="${capacity.orderedDates.length + 3}">No one is assigned this month.</td></tr>`}</tbody>
+  <tfoot><tr><td class="name">Team</td>${dayTotals}<td class="tot">${formatHours(capacity.grandTotal)}</td><td class="tot">${pct(team.utilization)}</td></tr></tfoot>
 </table>
 <div class="legend">
-  <span><i style="background:#DEF7F1;color:#0B6E63">${formatHours(fullDayHours())}</i>Full day</span>
-  <span><i style="background:#FBECD8;color:#9A5A12">${formatHours(partialDayHours())}</i>Partial day</span>
-  <span><i style="background:#FCE3EA;color:#C0294F">L</i>Leave</span>
-  <span><i style="background:#E2E5EC;color:#5B6478">H</i>Public holiday</span>
-  <span><i style="background:#EEF0F4">&nbsp;</i>Weekend</span>
-  <span><i style="color:#8B93A6">U</i>Unbillable</span>
-  <span><i style="color:#8B93A6">–</i>Not assigned</span>
+  <span><i style="background:#DEF7F1;color:#0B6E63">${formatHours(settings.fullDayHours)}</i>Full day</span><span><i style="background:#FBECD8;color:#9A5A12">${formatHours(partialDayHours())}</i>Partial day</span>
+  <span><i style="box-shadow:inset 0 -2px 0 #4A46E8">7.5</i>Fine-tuned</span><span><i style="background:#FCE3EA;color:#C0294F">L</i>Leave</span>
+  <span><i style="background:#E1F1FB;color:#0B6E9E">H</i>Public holiday</span><span><i style="background:#EEF0F4">&nbsp;</i>Weekend</span>
+  <span><i style="color:#8B93A6">U</i>Unbillable</span><span><i style="color:#8B93A6">–</i>Not on project</span>
 </div>
 
-<h2>Resource summary</h2>
+<h2>People</h2>
 <table>
-  <thead><tr><th>Resource</th><th>Assigned</th><th class="num">Full days</th><th class="num">Partial days</th><th class="num">Leave days</th><th class="num">Leave hrs lost</th><th class="num">Holidays</th><th class="num">Unbillable days</th><th class="num">Wknd OT hrs</th><th class="num">Utilization</th><th class="num">Billable hours</th><th class="num">Target</th><th class="num">Variance</th>${showValue ? '<th class="num">Value</th>' : ''}</tr></thead>
-  <tbody>${summaryRows.join('')}</tbody>
+  <thead><tr><th>Person</th><th>Billing</th><th>On project</th><th class="num">Worked/avail. days</th><th class="num">Full/partial</th><th class="num">Allocated h</th><th class="num">Billable h</th><th class="num">Util.</th><th class="num">Leave</th><th class="num">Unbillable d</th><th class="num">Wknd OT h</th><th class="num">Fine-tunes h</th><th class="num">Target</th><th class="num">Variance</th>${showValue ? '<th class="num">Value</th>' : ''}</tr></thead>
+  <tbody>${personRows}</tbody>
 </table>
 
 <div class="split">
-  <div><h2>Public holidays</h2>
-    <table><thead><tr><th>Date</th><th>Holiday</th></tr></thead>
-    <tbody>${holidayRows || '<tr><td colspan="2" class="muted">None this month</td></tr>'}</tbody></table></div>
-  <div><h2>Leaves</h2>
-    <table><thead><tr><th>Resource</th><th>Type</th><th>Dates</th><th class="num">Days</th></tr></thead>
-    <tbody>${leaveRows || '<tr><td colspan="4" class="muted">None this month</td></tr>'}</tbody></table></div>
+  <div><h2>Leave</h2><table><thead><tr><th>Person</th><th>Type and dates</th><th class="num">Cost</th></tr></thead>
+    <tbody>${leaveRows || '<tr><td colspan="3" class="muted">None this month</td></tr>'}</tbody></table></div>
+  <div><h2>Weeks vs. target pace</h2><table><thead><tr><th>Week</th><th class="num">Work days</th><th class="num">Planned</th><th class="num">Pace</th><th class="num">Diff</th></tr></thead>
+    <tbody>${weekRows}</tbody></table></div>
+  <div><h2>Public holidays</h2><table><thead><tr><th>Date</th><th>Holiday</th><th class="num">Team h</th></tr></thead>
+    <tbody>${holidayRows || '<tr><td colspan="3" class="muted">None this month</td></tr>'}</tbody></table></div>
 </div>
-
-<footer><span>Resource Planner — ${monthLabel} billing snapshot</span><span>Generated ${generatedAt}</span></footer>
-<script>addEventListener('load', () => document.fonts.ready.then(() => setTimeout(print, 200)));</script>
+<footer><span>Resource Planner · ${r.monthLabel}</span><span>Generated ${generatedAt}</span></footer>
+</div></div>
+<script>
+  // Shrink to fit the one page (194mm tall) after fonts load, then open the print dialog.
+  function fit() {
+    const page = document.getElementById('page');
+    page.style.transform = '';
+    const sheet = page.parentElement;
+    const scale = Math.min(1, sheet.clientHeight / page.scrollHeight, sheet.clientWidth / page.scrollWidth);
+    page.style.transform = 'scale(' + scale + ')';
+    page.style.width = (100 / scale) + '%';
+  }
+  addEventListener('load', () => document.fonts.ready.then(() => { fit(); setTimeout(print, 250); }));
+</script>
 </body></html>`;
 }
 
