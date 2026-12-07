@@ -36,15 +36,40 @@ No build step, no backend, no signup. Open `index.html` or deploy the folder as-
 
 ## Hosting
 
-This is a static site: `index.html`, `style.css`, `app.js`. Pushing to `main` deploys it to GitHub Pages through `.github/workflows/static.yml`. Any other static host works too, with no build command and the publish directory set to the repo root.
+The app is served by Netlify at **https://ckresourceplanner.netlify.app**, from this GitHub repo: every push to `main` deploys. `netlify.toml` publishes the repo root as-is (no build step) and serves `netlify/functions/` alongside it.
+
+Cloud sync is one function, `netlify/functions/state.mjs`, at `/api/state` on the same site. It holds the Turso credentials, so the browser never sees them, and it refuses browser requests from any other site. `netlify/functions/lib/store.mjs` maps the app's JSON to the tables in `netlify/schema.sql` and back. Its one dependency, `@libsql/client`, is installed from `package.json` during the deploy.
+
+The function reads three environment variables, set under Netlify → Site configuration → Environment variables:
+
+| Variable | Value |
+| --- | --- |
+| `TURSO_DATABASE_URL` | `libsql://resource-planner-md-sameer-ck.aws-eu-west-1.turso.io` |
+| `TURSO_AUTH_TOKEN` | from `turso db tokens create resource-planner` |
+| `APP_KEY` | the access key people type into the app's Cloud sync dialog |
+
+To change the access key, set a new `APP_KEY` and redeploy. Every connected browser then asks for the new key. `netlify dev` runs the site and the function locally, but against the real database.
+
+The GitHub Pages workflow (`.github/workflows/static.yml`) still publishes a copy, but cloud sync only works on the Netlify site.
 
 ## Data & storage
 
-All data is stored in the browser's `localStorage` (key `capacityLedgerState_v1`), scoped per month. Months you've only looked at aren't saved. **Your data is never sent to a server** (the page does load its fonts from Google Fonts) — this means:
+All data is stored in the browser's `localStorage` (key `capacityLedgerState_v1`), scoped per month. Months you've only looked at aren't saved. The page also loads its fonts from Google Fonts.
+
+**Without cloud sync** nothing is sent to a server, so:
 
 - Data is per-browser, per-device. Opening the app on another machine or browser starts empty.
 - Clearing site data/cookies for the deployed domain will erase your data.
 - Use **Export data** regularly to back up, and **Import data** to move data between devices or browsers.
+
+**With cloud sync** (the cloud button in the top bar, then the access key) the plan is also kept in a Turso database, so every browser with the key works on the same plan:
+
+- Every change is saved in the browser at once and sent to the cloud about a second later. The dot on the cloud button shows the state: green when saved, amber while saving, offline or waiting for a choice, red when the key is rejected.
+- Offline, changes stay in the browser and are sent when the connection is back.
+- The app picks up other people's changes when it opens and whenever you come back to its tab.
+- If someone else saved after this browser last synced, and this browser has changes too, the app asks which copy to keep. Nothing is merged or overwritten silently. Loading the cloud copy can be undone.
+- Importing a file replaces the cloud copy too.
+- The access key is stored in this browser (`capacityLedgerCloud`) until you choose **Disconnect this browser**. Disconnecting keeps your data in the browser.
 
 Theme preference is stored separately under `capacityLedgerTheme`.
 
@@ -74,7 +99,7 @@ Any evergreen browser (Chrome, Edge, Firefox, Safari). Uses native `<input type=
 
 ## Known limitations
 
-- No multi-device sync (see Data & storage above).
+- Cloud sync keeps one copy for the whole team. When two people change the plan at the same time, one of them chooses whose copy to keep; the two are not merged.
 - The month/week/day override hierarchy and the "Adjust effort to hit target" tool both operate on the currently viewed month only.
 - "Adjust effort to hit target" and the Amend dialog never touch weekends or public holidays — weekend overtime stays exactly as you logged it, and is carried through the projection unchanged.
 - Changing full-day hours or the partial-day % in Settings re-prices every month at once, since days are stored as Full or Partial rather than as hours. Fine-tunes are stored in hours and don't scale.

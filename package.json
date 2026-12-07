@@ -1,0 +1,8 @@
+{
+  "name": "resource-planner",
+  "private": true,
+  "description": "Billable hours planner. The app itself is static; this only installs what the cloud-sync function needs.",
+  "dependencies": {
+    "@libsql/client": "^0.18.0"
+  }
+}

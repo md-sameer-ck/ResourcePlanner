@@ -1,0 +1,8 @@
+# The app is static (index.html, style.css, app.js) and needs no build step.
+# netlify/functions/state.mjs is the cloud-sync API at /api/state.
+[build]
+  publish = "."
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"

@@ -92,15 +92,20 @@ function isPristineMonth(monthData) {
     && !hasKeys(o.dayAdjustments) && !hasKeys(o.unbillableWeeks));
 }
 
-function serializeState(space) {
+function serializeState(space, source = state) {
   const monthDataByKey = {};
-  Object.keys(state.monthDataByKey).forEach(key => {
-    if (!isPristineMonth(state.monthDataByKey[key])) monthDataByKey[key] = state.monthDataByKey[key];
+  Object.keys(source.monthDataByKey).forEach(key => {
+    if (!isPristineMonth(source.monthDataByKey[key])) monthDataByKey[key] = source.monthDataByKey[key];
   });
-  return JSON.stringify({ ...state, monthDataByKey }, null, space);
+  return JSON.stringify({ ...source, monthDataByKey }, null, space);
 }
 
 function saveState() {
+  writeLocal();
+  scheduleCloudPush();
+}
+
+function writeLocal() {
   try {
     localStorage.setItem(STORAGE_KEY, serializeState());
   } catch (err) {
@@ -111,6 +116,187 @@ function saveState() {
       showToast('Could not save to this browser — export your data to keep it.');
     }
   }
+}
+
+/* ---- Cloud sync ----
+   Local-first: every change is saved in this browser at once, then sent to the team
+   database (Turso, through netlify/functions/state.mjs on the same site) a moment later.
+   Each save names the cloud revision it was based on; if someone else saved in between,
+   the function refuses it and the user picks which copy to keep, so neither is lost silently. */
+
+const CLOUD_STORAGE_KEY = 'capacityLedgerCloud';
+const CLOUD_URL = '/api/state';
+const CLOUD_PUSH_DELAY = 1500;
+const CLOUD_LABELS = {
+  off: 'Not connected',
+  synced: 'Saved to the cloud',
+  saving: 'Saving…',
+  offline: "Can't reach the cloud — changes are kept here and sent when it's back",
+  conflict: 'Someone else saved too — choose which copy to keep',
+  error: 'The access key was rejected — disconnect and connect again'
+};
+
+/** key: shared access key; revision: the cloud copy this browser last matched; pending: unsent changes. */
+const cloud = loadCloud();
+let cloudStatus = cloud.key ? 'synced' : 'off';
+let cloudTimer = null;
+let cloudBusy = false;
+let cloudAgain = false;
+let cloudEdits = 0; // bumped by every local save; a push only clears `pending` if nothing changed meanwhile
+
+function loadCloud() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CLOUD_STORAGE_KEY));
+    if (saved && typeof saved.key === 'string' && saved.key) {
+      return { key: saved.key, revision: Number.isInteger(saved.revision) ? saved.revision : 0, pending: !!saved.pending };
+    }
+  } catch (err) { /* treat as not connected */ }
+  return { key: '', revision: 0, pending: false };
+}
+
+function storeCloud() {
+  try {
+    if (cloud.key) localStorage.setItem(CLOUD_STORAGE_KEY, JSON.stringify(cloud));
+    else localStorage.removeItem(CLOUD_STORAGE_KEY);
+  } catch (err) { /* sync still works for this session */ }
+}
+
+function setCloudStatus(status) {
+  cloudStatus = status;
+  const btn = document.getElementById('cloudBtn');
+  btn.dataset.cloud = status;
+  btn.title = `Cloud sync: ${CLOUD_LABELS[status]}`;
+  btn.setAttribute('aria-label', btn.title);
+  const line = document.getElementById('cloudStatusText');
+  if (line) {
+    line.dataset.cloud = status;
+    line.textContent = CLOUD_LABELS[status];
+  }
+}
+
+async function cloudFetch(method, body, keepalive = false) {
+  const res = await fetch(CLOUD_URL, {
+    method,
+    keepalive,
+    cache: 'no-store',
+    headers: { Authorization: `Bearer ${cloud.key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  return { status: res.status, data: await res.json().catch(() => ({})) };
+}
+
+function scheduleCloudPush() {
+  if (!cloud.key) return;
+  cloudEdits++;
+  cloud.pending = true;
+  storeCloud();
+  if (cloudStatus === 'error') return; // don't keep sending a rejected key
+  setCloudStatus('saving');
+  clearTimeout(cloudTimer);
+  cloudTimer = setTimeout(pushToCloud, CLOUD_PUSH_DELAY);
+}
+
+async function pushToCloud(keepalive = false) {
+  clearTimeout(cloudTimer);
+  cloudTimer = null;
+  if (!cloud.key || !cloud.pending) return;
+  if (cloudBusy) { cloudAgain = true; return; }
+  cloudBusy = true;
+  const sent = cloudEdits;
+  try {
+    const res = await cloudFetch('PUT', { baseRevision: cloud.revision, state: JSON.parse(serializeState()) }, keepalive);
+    if (res.status === 200) {
+      cloud.revision = res.data.revision;
+      if (cloudEdits === sent) cloud.pending = false;
+      storeCloud();
+      setCloudStatus(cloud.pending ? 'saving' : 'synced');
+    } else {
+      handleCloudFailure(res.status);
+    }
+  } catch (err) {
+    setCloudStatus('offline');
+  } finally {
+    cloudBusy = false;
+  }
+  if (cloudAgain) {
+    cloudAgain = false;
+    pushToCloud();
+  } else if (cloudStatus === 'conflict') {
+    pullFromCloud();
+  }
+}
+
+function handleCloudFailure(status) {
+  if (status === 409) setCloudStatus('conflict');
+  else if (status === 401) {
+    setCloudStatus('error');
+    showToast('The cloud access key was rejected. Open Cloud sync to reconnect.');
+  } else setCloudStatus('offline');
+}
+
+/** Brings this browser up to date. Waits while a dialog is open so it never swaps data mid-edit. */
+async function pullFromCloud() {
+  if (!cloud.key || cloudBusy || !document.getElementById('modalRoot').hidden) return;
+  let res;
+  try {
+    res = await cloudFetch('GET');
+  } catch (err) {
+    setCloudStatus('offline');
+    return;
+  }
+  if (res.status !== 200) { handleCloudFailure(res.status); return; }
+  reconcileWithCloud(res.data);
+}
+
+function reconcileWithCloud(remote) {
+  if (remote.revision === cloud.revision || !remote.state) {
+    // Nothing new in the cloud (or it is still empty): send ours if there is anything to send.
+    cloud.revision = remote.revision;
+    storeCloud();
+    if (cloud.pending) pushToCloud();
+    else setCloudStatus('synced');
+  } else if (!cloud.pending || sameData(remote.state)) {
+    applyCloudCopy(remote);
+  } else {
+    openCloudChoice(remote);
+  }
+}
+
+/** `undoLabel` keeps the replaced copy on the undo stack (an explicit choice); otherwise undo history
+    is dropped, since undoing to a snapshot from before the update would quietly overwrite it. */
+function applyCloudCopy(remote, undoLabel) {
+  const changed = !sameData(remote.state);
+  if (changed && undoLabel) pushUndo(undoLabel);
+  else if (changed) undoStack.length = 0;
+  state = normalizeState(remote.state);
+  cloud.revision = remote.revision;
+  cloud.pending = false;
+  storeCloud();
+  writeLocal();
+  setCloudStatus('synced');
+  if (!changed) return;
+  renderAll();
+  renderUndoButton();
+  showToast(undoLabel ? 'Loaded the cloud copy' : 'Updated with the latest changes from the cloud', undoLabel ? UNDO_TOAST : undefined);
+}
+
+/** JSON with sorted keys, where an empty object counts as absent: the database keeps no empty rows. */
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort()
+      .filter(k => !(value[k] && typeof value[k] === 'object' && !Array.isArray(value[k]) && !Object.keys(value[k]).length))
+      .map(k => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function sameData(remoteState) {
+  return canonicalJson(JSON.parse(serializeState())) === canonicalJson(JSON.parse(serializeState(undefined, normalizeState(remoteState))));
+}
+
+function hasLocalData() {
+  return state.resourceList.length > 0 || Object.keys(JSON.parse(serializeState()).monthDataByKey).length > 0;
 }
 
 /* ---- Shape validation -------------------------------------------------
@@ -4259,6 +4445,136 @@ document.getElementById('settingsBtn').addEventListener('click', openSettingsMod
 document.getElementById('calcSettingsBtn').addEventListener('click', openSettingsModal);
 
 /* =========================================================
+   CLOUD SYNC DIALOGS
+   ========================================================= */
+
+function openCloudDialog() {
+  prepareModal();
+  const card = document.createElement('div');
+  card.className = 'modal-card';
+  if (cloud.key) {
+    card.innerHTML = `
+      <h3>Cloud sync</h3>
+      <p class="modal-sub">Changes save in this browser first, then to the team database a moment later. Everyone with the access key works on the same plan.</p>
+      <p class="cloud-state" id="cloudStatusText"></p>
+      <div class="modal-actions">
+        <button type="button" class="ghost-btn push-left" id="cloudDisconnect">Disconnect this browser</button>
+        <button type="button" class="ghost-btn" id="cloudClose">Close</button>
+        <button type="button" class="primary-btn" id="cloudSyncNow">Sync now</button>
+      </div>`;
+    card.querySelector('#cloudSyncNow').addEventListener('click', () => {
+      closeModal();
+      if (cloudStatus === 'error') { showToast('Disconnect and connect again with the current access key.'); return; }
+      if (cloud.pending) pushToCloud();
+      else pullFromCloud();
+    });
+    card.querySelector('#cloudDisconnect').addEventListener('click', () => {
+      if (cloud.pending && !confirm('This browser has changes the cloud does not have yet. Disconnect anyway? They stay in this browser.')) return;
+      clearTimeout(cloudTimer);
+      Object.assign(cloud, { key: '', revision: 0, pending: false });
+      storeCloud();
+      closeModal();
+      setCloudStatus('off');
+      showToast('Disconnected. Your data stays in this browser.');
+    });
+  } else {
+    card.innerHTML = `
+      <h3>Cloud sync</h3>
+      <p class="modal-sub">Keep this plan in the team database, so it is the same on every computer. Ask the planner's owner for the access key.</p>
+      <form class="stacked-form" id="cloudForm" novalidate>
+        <label>Access key
+          <input type="password" id="cloudKey" autocomplete="off" spellcheck="false" aria-describedby="cloudError">
+        </label>
+        <p class="field-error" id="cloudError" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="ghost-btn" id="cloudClose">Cancel</button>
+          <button type="submit" class="primary-btn" id="cloudConnect">Connect</button>
+        </div>
+      </form>`;
+    const input = card.querySelector('#cloudKey');
+    const error = card.querySelector('#cloudError');
+    const button = card.querySelector('#cloudConnect');
+    const fail = message => {
+      cloud.key = '';
+      error.textContent = message;
+      error.hidden = false;
+      input.setAttribute('aria-invalid', 'true');
+      button.disabled = false;
+      button.textContent = 'Connect';
+      input.focus();
+    };
+    card.querySelector('#cloudForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      if (!input.value.trim()) { fail('Enter the access key.'); return; }
+      cloud.key = input.value.trim();
+      button.disabled = true;
+      button.textContent = 'Connecting…';
+      let res;
+      try {
+        res = await cloudFetch('GET');
+      } catch (err) {
+        fail("Can't reach the cloud. Check your connection and try again.");
+        return;
+      }
+      if (res.status === 401) { fail("That key wasn't accepted."); return; }
+      if (res.status !== 200) { fail('The cloud is having trouble right now. Try again in a minute.'); return; }
+      cloud.revision = 0;
+      cloud.pending = hasLocalData(); // this browser's data counts as unsent until it matches the cloud
+      storeCloud();
+      closeModal();
+      setCloudStatus('saving');
+      showToast('Connected to cloud sync');
+      reconcileWithCloud(res.data);
+    });
+  }
+  card.querySelector('#cloudClose').addEventListener('click', closeModal);
+  mountModal(card);
+  setCloudStatus(cloudStatus); // fills the status line
+  card.querySelector('#cloudKey')?.focus();
+}
+
+function cloudSummary(data, when) {
+  const months = Object.keys(JSON.parse(serializeState(undefined, normalizeState(data))).monthDataByKey).length;
+  return `${pluralize(data.resourceList.length, 'person', 'people')}, ${pluralize(months, 'month')} planned${when ? ` · saved ${when}` : ''}`;
+}
+
+/** Both copies changed since they last matched: the user decides, nothing is merged silently. */
+function openCloudChoice(remote) {
+  setCloudStatus('conflict');
+  prepareModal();
+  const card = document.createElement('div');
+  card.className = 'modal-card';
+  const when = remote.updatedAt
+    ? new Date(remote.updatedAt).toLocaleString('en-US', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+    : '';
+  card.innerHTML = `
+    <h3>Which copy should we keep?</h3>
+    <p class="modal-sub">The cloud copy and this browser have both changed since they last matched.</p>
+    <dl class="cloud-compare">
+      <dt>Cloud</dt><dd>${escapeHtml(cloudSummary(remote.state, when))}</dd>
+      <dt>This browser</dt><dd>${escapeHtml(cloudSummary(state))}</dd>
+    </dl>
+    <p class="field-help">Loading the cloud copy replaces this browser's data (Undo brings it back). Uploading replaces the cloud copy for everyone.</p>
+    <div class="modal-actions">
+      <button type="button" class="ghost-btn" id="cloudUseLocal">Upload this browser's copy</button>
+      <button type="button" class="primary-btn" id="cloudUseRemote">Load the cloud copy</button>
+    </div>`;
+  card.querySelector('#cloudUseRemote').addEventListener('click', () => {
+    closeModal();
+    applyCloudCopy(remote, 'Load cloud copy');
+  });
+  card.querySelector('#cloudUseLocal').addEventListener('click', () => {
+    closeModal();
+    cloud.revision = remote.revision;
+    cloud.pending = true;
+    storeCloud();
+    setCloudStatus('saving');
+    pushToCloud();
+  });
+  mountModal(card);
+}
+
+/* =========================================================
    TABS
    ========================================================= */
 
@@ -4800,6 +5116,8 @@ document.getElementById('themeToggleBtn').addEventListener('click', () => {
 });
 
 document.getElementById('undoBtn').addEventListener('click', undoLast);
+document.getElementById('cloudBtn').addEventListener('click', openCloudDialog);
+window.addEventListener('online', pullFromCloud);
 
 // Ctrl/⌘+Z undoes the last amendment — but never steals the browser's own undo inside a field.
 document.addEventListener('keydown', e => {
@@ -4819,12 +5137,21 @@ function init() {
   setActiveTab(savedTab || 'resources');
   renderAll();
   renderUndoButton();
+  setCloudStatus(cloudStatus);
+  pullFromCloud();
 }
 
 // Left open overnight, the "today" highlight and the bulk-adjust default date would go stale.
 // The dashboard's pace and "to date" figures depend on today as well, so re-render everything.
+// Coming back to the tab is also when someone else's cloud changes are picked up; leaving it
+// (or closing it) sends a change still waiting out the push delay.
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && refreshToday()) renderAll();
+  if (document.hidden) {
+    if (cloudTimer) pushToCloud(true);
+    return;
+  }
+  if (refreshToday()) renderAll();
+  pullFromCloud();
 });
 
 init();

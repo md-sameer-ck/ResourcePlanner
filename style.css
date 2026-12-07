@@ -514,6 +514,7 @@ button:disabled:hover {
 
 input[type="text"],
 input[type="search"],
+input[type="password"],
 input[type="number"],
 input[type="date"],
 select {
@@ -526,6 +527,7 @@ select {
 
 input[type="text"]:focus,
 input[type="search"]:focus,
+input[type="password"]:focus,
 input[type="number"]:focus,
 input[type="date"]:focus,
 select:focus {
@@ -2957,6 +2959,74 @@ th.dg-today .dg-day-btn {
 
 .modal-card-wide {
   max-width: 660px;
+}
+
+/* ---------- Cloud sync: status dot on the topbar button, repeated in the dialog ---------- */
+
+[data-cloud] {
+  --cloud-dot: transparent;
+}
+
+[data-cloud="synced"] {
+  --cloud-dot: #22C55E;
+}
+
+[data-cloud="saving"],
+[data-cloud="offline"],
+[data-cloud="conflict"] {
+  --cloud-dot: #F59E0B;
+}
+
+[data-cloud="error"] {
+  --cloud-dot: #EF4444;
+}
+
+.cloud-btn {
+  position: relative;
+}
+
+.cloud-btn::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cloud-dot);
+}
+
+.cloud-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-weight: 600;
+}
+
+.cloud-state::before {
+  content: '';
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--cloud-dot);
+}
+
+.cloud-compare {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  margin: 0 0 12px;
+}
+
+.cloud-compare dt {
+  font-weight: 700;
+}
+
+.cloud-compare dd {
+  margin: 0;
+  color: var(--ink-soft);
 }
 
 .modal-card .push-left {
