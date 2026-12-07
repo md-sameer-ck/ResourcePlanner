@@ -11,13 +11,16 @@
 //                       "Authorization: Bearer <passcode>". Anyone can read the plan; only a
 //                       caller with the passcode can save. Unset, anyone can save.
 //
-// A script can fake the Origin header; the passcode is the real lock.
+// Browsers may call it from this site or from the GitHub Pages copy listed in OTHER_ORIGINS
+// (CORS). A script can fake the Origin header; the passcode is the real lock.
 
 import { createClient } from '@libsql/client/web';
 import { timingSafeEqual } from 'node:crypto';
 import { ensureSchema, readState, writeState } from './lib/store.mjs';
 
 export const config = { path: '/api/state' };
+
+const OTHER_ORIGINS = ['https://sdukesameer.github.io'];
 
 let client;
 function db() {
@@ -33,11 +36,21 @@ function keyMatches(header) {
 }
 
 export default async function handler(req) {
-  const reply = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
-
-  // The app is served from this same site, so a browser request from any other site is refused.
+  // The app is served from this site or the GitHub Pages copy; a browser request from any other site is refused.
   const origin = req.headers.get('origin');
-  if (origin && origin !== new URL(req.url).origin) return reply({ error: 'Origin not allowed' }, 403);
+  const crossOrigin = origin && origin !== new URL(req.url).origin;
+  const cors = crossOrigin ? {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin'
+  } : {};
+  const reply = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...cors } });
+  if (crossOrigin && !OTHER_ORIGINS.includes(origin)) {
+    return Response.json({ error: 'Origin not allowed' }, { status: 403, headers: { 'Cache-Control': 'no-store' } });
+  }
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   const authorization = req.headers.get('authorization');
   const canEdit = keyMatches(authorization);
   // A passcode that is sent but wrong is refused outright, so the app can check one before unlocking.

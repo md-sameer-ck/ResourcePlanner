@@ -137,7 +137,11 @@ function writeLocal() {
 
 const CLOUD_STORAGE_KEY = 'capacityLedgerCloud';
 const PASSCODE_STORAGE_KEY = 'capacityLedgerPasscode';
-const CLOUD_URL = '/api/state';
+// The function runs on Netlify. A copy served from GitHub Pages (static only) calls it there;
+// the function allows that one origin.
+const CLOUD_URL = location.hostname.endsWith('github.io')
+  ? 'https://ckresourceplanner.netlify.app/api/state'
+  : '/api/state';
 const CLOUD_PUSH_DELAY = 1500;
 
 /** revision: the cloud copy this browser last matched; pending: changes the cloud doesn't have yet. */
