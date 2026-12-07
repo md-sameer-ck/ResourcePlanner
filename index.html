@@ -70,53 +70,110 @@
         <main class="content">
 
           <section id="tab-resources" class="tab-panel active" role="tabpanel" aria-labelledby="tabbtn-resources">
-            <div class="panel-header">
-              <h2>Resources</h2>
-              <p class="panel-sub">Add everyone on the project — including yourself. Set each person's default billing
-                for <span id="resourcesMonthLabel" class="month-chip"></span>, then fine-tune by week below.</p>
+            <div class="panel-header panel-header-row">
+              <div>
+                <h2>Resources</h2>
+                <p class="panel-sub">Everyone on the project in <span id="resourcesMonthLabel" class="month-chip"></span>:
+                  how each person bills, their hours, leave and utilization. Set a default, fine-tune by week, or
+                  amend a date range.</p>
+              </div>
+              <div class="calc-actions">
+                <button type="button" class="soft-btn" id="copyPrevMonthBtn"
+                  title="Copy billing defaults and targets from the previous month"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg><span>Copy setup from last month</span></button>
+              </div>
             </div>
 
-            <form id="addResourceForm" class="inline-form">
-              <input type="text" id="newResourceName" placeholder="Resource name, e.g. Sameer" aria-label="New resource name" required>
-              <button type="submit" class="primary-btn">Add resource</button>
-              <button type="button" class="ghost-btn push-right" id="copyPrevMonthBtn"
-                title="Copy billing defaults and targets from the previous month">Copy setup from previous
-                month</button>
-            </form>
+            <div class="kpi-grid" id="resourceSummary"></div>
+
+            <div class="toolbar">
+              <form id="addResourceForm" class="inline-form toolbar-form">
+                <input type="text" id="newResourceName" placeholder="Name, e.g. Sameer" aria-label="New resource name"
+                  maxlength="60" required>
+                <button type="submit" class="primary-btn btn-with-icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/></svg><span>Add resource</span></button>
+              </form>
+              <div class="toolbar-tools">
+                <label class="search-field"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                  <input type="search" id="resourceSearch" placeholder="Filter people" aria-label="Filter people by name">
+                </label>
+                <select id="resourceSort" aria-label="Sort people">
+                  <option value="order">Order added</option>
+                  <option value="name">Name A–Z</option>
+                  <option value="hours">Most hours</option>
+                  <option value="util">Lowest utilization</option>
+                  <option value="leave">Most leave</option>
+                </select>
+              </div>
+            </div>
 
             <div id="resourceList" class="resource-list"></div>
-            <p id="resourceEmptyState" class="empty-state" hidden>No resources yet. Add your first team member above.
-            </p>
+            <div id="resourceEmptyState" class="empty-state empty-rich" hidden>
+              <svg class="i empty-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              <strong>No one on the project yet</strong>
+              <span>Add your first team member above, including yourself. Everyone starts on full days; change it
+                per person, per week or per day.</span>
+            </div>
+            <p id="resourceFilterEmpty" class="empty-state" hidden></p>
           </section>
 
           <section id="tab-calendar" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-calendar">
-            <div class="panel-header">
-              <h2>Calendar</h2>
-              <p class="panel-sub">Expected billable hours per day for <span id="calendarMonthLabel"
-                  class="month-chip"></span>. Click a weekday to adjust billing, mark leave, or tag a holiday.</p>
+            <div class="panel-header panel-header-row">
+              <div>
+                <h2>Calendar</h2>
+                <p class="panel-sub">Planned billable hours per day for <span id="calendarMonthLabel"
+                    class="month-chip"></span>. Open a day to change billing, book leave or tag a holiday.</p>
+              </div>
+              <div class="calc-actions">
+                <label class="inline-field">Show
+                  <select id="calendarPersonSelect" aria-label="Show the calendar for"></select>
+                </label>
+              </div>
             </div>
-            <div class="calendar-legend">
-              <span class="legend-item"><i class="dot dot-full"></i>Full day</span>
-              <span class="legend-item"><i class="dot dot-partial"></i>Partial day</span>
-              <span class="legend-item"><i class="dot dot-leave"></i>On leave</span>
-              <span class="legend-item"><i class="dot dot-holiday"></i>Holiday</span>
-              <span class="legend-item"><i class="dot dot-weekend"></i>Weekend</span>
-            </div>
+            <div id="calendarSummary" class="stat-strip"></div>
+            <div id="calendarLegend" class="calendar-legend"></div>
             <div id="calendarGrid" class="calendar-grid"></div>
+            <p class="calendar-hint">Keyboard: arrow keys move between days, Enter opens one.</p>
           </section>
 
           <section id="tab-leaves" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-leaves">
             <div class="panel-header">
               <h2>Leaves &amp; Holidays</h2>
-              <p class="panel-sub">Track time off for <span id="leavesMonthLabel" class="month-chip"></span>. Leave
-                zeroes a resource's hours for that day; a holiday zeroes hours for everyone.</p>
+              <p class="panel-sub">Time off for <span id="leavesMonthLabel" class="month-chip"></span>. Leave zeroes
+                one person's day; a public holiday zeroes the day for everyone.</p>
+            </div>
+
+            <div class="kpi-grid kpi-grid-3" id="leaveSummary"></div>
+
+            <div class="leave-top">
+              <div class="panel-card">
+                <div class="card-head">
+                  <h3>Who's out</h3>
+                  <span class="card-meta" id="whosOutMeta"></span>
+                </div>
+                <div id="whosOut" class="whos-out"></div>
+              </div>
+              <div class="panel-card leave-calendar-card">
+                <div class="card-head">
+                  <h3>Leave calendar</h3>
+                  <span class="card-meta">Click a day to edit it</span>
+                </div>
+                <div class="table-scroll">
+                  <table class="day-grid leave-grid" id="leaveGrid">
+                    <caption class="sr-only">Leave and holidays per person per day</caption>
+                    <thead></thead>
+                    <tbody></tbody>
+                    <tfoot></tfoot>
+                  </table>
+                </div>
+              </div>
             </div>
 
             <div class="split-panels">
               <div class="split-panel">
-                <h3>Leaves</h3>
+                <div class="card-head">
+                  <h3>Book leave</h3>
+                </div>
                 <form id="addLeaveForm" class="stacked-form">
-                  <label>Resource
+                  <label>Person
                     <select id="leaveResourceSelect" required></select>
                   </label>
                   <div class="form-row">
@@ -124,34 +181,56 @@
                       <input type="date" id="leaveStartDate" required>
                     </label>
                     <label>To
-                      <input type="date" id="leaveEndDate" required>
+                      <input type="date" id="leaveEndDate" required aria-describedby="leaveDateError">
                     </label>
                   </div>
-                  <label>Label
-                    <input type="text" id="leaveLabel" placeholder="e.g. Sick leave, Vacation" required>
+                  <p class="field-error" id="leaveDateError" hidden></p>
+                  <div class="chip-row" id="leaveQuick" aria-label="Quick ranges"></div>
+                  <label>Type
+                    <input type="text" id="leaveLabel" list="leaveLabelOptions" placeholder="e.g. Vacation, Sick leave"
+                      maxlength="60" required>
+                    <datalist id="leaveLabelOptions">
+                      <option value="Vacation"></option>
+                      <option value="Sick leave"></option>
+                      <option value="Personal"></option>
+                      <option value="Training"></option>
+                      <option value="Comp off"></option>
+                    </datalist>
                   </label>
-                  <label>Tag colour
-                    <div class="color-picker" id="leaveColorPicker"></div>
-                  </label>
-                  <button type="submit" class="primary-btn">Add leave</button>
+                  <div>
+                    <div class="field-label" id="leaveColorLabel">Tag colour</div>
+                    <div class="color-picker" id="leaveColorPicker" role="group" aria-labelledby="leaveColorLabel"></div>
+                  </div>
+                  <div class="form-preview" id="leavePreview" aria-live="polite"></div>
+                  <button type="submit" class="primary-btn" id="addLeaveBtn">Add leave</button>
                 </form>
+
+                <div class="list-head">
+                  <h4>Leave in <span id="leaveListMonth"></span></h4>
+                </div>
                 <div id="leaveList" class="tag-list"></div>
-                <p id="leaveEmptyState" class="empty-state" hidden>No leaves logged for this month.</p>
+                <p id="leaveEmptyState" class="empty-state" hidden>No leave booked this month.</p>
               </div>
 
               <div class="split-panel">
-                <h3>Public holidays</h3>
+                <div class="card-head">
+                  <h3>Public holidays</h3>
+                </div>
                 <form id="addHolidayForm" class="stacked-form">
                   <label>Date
                     <input type="date" id="holidayDate" required>
                   </label>
-                  <label>Label
-                    <input type="text" id="holidayLabel" placeholder="e.g. Independence Day" required>
+                  <label>Name
+                    <input type="text" id="holidayLabel" placeholder="e.g. Independence Day" maxlength="60" required>
                   </label>
+                  <div class="form-preview" id="holidayPreview" aria-live="polite"></div>
                   <button type="submit" class="primary-btn">Add holiday</button>
                 </form>
+                <div class="list-head">
+                  <h4>Holidays in <span id="holidayListMonth"></span></h4>
+                </div>
                 <div id="holidayList" class="tag-list"></div>
-                <p id="holidayEmptyState" class="empty-state" hidden>No holidays tagged for this month.</p>
+                <p id="holidayEmptyState" class="empty-state" hidden>No public holidays this month.</p>
               </div>
             </div>
           </section>

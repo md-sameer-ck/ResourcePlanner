@@ -620,6 +620,11 @@ function roundToQuarter(value) {
   return Math.round(value * 1000) / 1000;
 }
 
+/** For display of derived figures like pace: nearest 15 minutes, so "-9.909h" reads "-10h". */
+function toQuarterHour(value) {
+  return Math.round(value * 4) / 4;
+}
+
 /** Aggregates hours for every in-month day, plus per-resource and per-week rollups. */
 function computeMonthCapacity(year, month) {
   const monthKey = getMonthKey(year, month);
@@ -727,189 +732,587 @@ function showToast(message, action) {
 }
 
 /* =========================================================
+   SHARED VIEW HELPERS (Resources, Calendar, Leaves)
+   ========================================================= */
+
+function pluralize(n, one, many) {
+  return `${n} ${n === 1 ? one : (many || one + 's')}`;
+}
+
+/** One KPI tile — the same markup the Calculations dashboard uses. */
+function kpiHtml(c) {
+  return `
+    <div class="kpi${c.tone ? ' tone-' + c.tone : ''}"${c.accent ? ` style="--kpi-accent:${c.accent}"` : ''}>
+      <div class="kpi-label"><span>${escapeHtml(c.label)}</span>${c.pill ? `<span class="pill pill-${c.pill.tone}">${escapeHtml(c.pill.text)}</span>` : ''}</div>
+      <div class="kpi-value">${escapeHtml(c.value)}${c.unit ? `<small>${escapeHtml(c.unit)}</small>` : ''}</div>
+      ${c.meter != null ? meterHtml(c.meter, c.meterGoal, c.meterLabel) : ''}
+      <div class="kpi-sub">${escapeHtml(c.sub)}</div>
+    </div>`;
+}
+
+function initialsFor(name) {
+  const words = String(name).trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return '?';
+  const letters = words.length > 1 ? words[0][0] + words[words.length - 1][0] : words[0].slice(0, 2);
+  return letters.toUpperCase();
+}
+
+/** White or near-black text, whichever has more contrast on `hex` (WCAG relative luminance). */
+function readableInk(hex) {
+  const c = safeColor(hex, RESOURCE_COLORS[0]);
+  const channel = i => {
+    const v = parseInt(c.slice(i, i + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const lum = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+  const onWhite = 1.05 / (lum + 0.05);
+  const onDark = (lum + 0.05) / 0.0619; // #171C2C
+  return onWhite >= onDark ? '#FFFFFF' : '#171C2C';
+}
+
+function avatarHtml(resource, cls = 'avatar-sm') {
+  const color = getResourceColor(resource.id);
+  return `<span class="${cls}" style="background:${color};color:${readableInk(color)}" aria-hidden="true">${escapeHtml(initialsFor(resource.name))}</span>`;
+}
+
+/** Noon, so stepping a day at a time never trips over a DST change at midnight. */
+function dateFromKey(dateStr) {
+  return new Date(dateStr + 'T12:00:00');
+}
+
+function addDays(dateStr, n) {
+  const d = dateFromKey(dateStr);
+  d.setDate(d.getDate() + n);
+  return dateKeyFromDate(d);
+}
+
+function shortDay(dateStr) {
+  return dateFromKey(dateStr).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+function formatRange(startStr, endStr) {
+  return startStr === endStr ? shortDay(startStr) : `${shortDay(startStr)} – ${shortDay(endStr)}`;
+}
+
+const weeksByMonth = new Map();
+
+/** Week-of-month for any date, not just the month on screen. Calendar weeks never change, so they're cached. */
+function weekNumFor(dateObj) {
+  const key = getMonthKey(dateObj.getFullYear(), dateObj.getMonth());
+  if (!weeksByMonth.has(key)) weeksByMonth.set(key, buildCalendarWeeks(dateObj.getFullYear(), dateObj.getMonth()));
+  return getWeekNumberForDate(dateObj, weeksByMonth.get(key));
+}
+
+/* These read saved months directly, so looking ahead or back never creates month data. */
+function holidayOn(dateStr) {
+  const md = state.monthDataByKey[dateStr.slice(0, 7)];
+  return (md && md.holidays[dateStr]) || null;
+}
+
+function leaveOn(dateStr, resourceId) {
+  const md = state.monthDataByKey[dateStr.slice(0, 7)];
+  return (md && md.leaves[dateStr] && md.leaves[dateStr][resourceId]) || null;
+}
+
+function isWorkingDate(dateStr) {
+  return !isWeekend(dateFromKey(dateStr)) && !holidayOn(dateStr);
+}
+
+/**
+ * A person's base billing on a weekday (no fine-tunes), the way the dashboard prices leave.
+ * `ignoreLeave` answers "what does leave here cost", `ignoreHoliday` "what does a holiday here cost".
+ */
+function baseBillingOn(resource, dateStr, opts = {}) {
+  const dateObj = dateFromKey(dateStr);
+  if (isWeekend(dateObj) || !isResourceAssigned(resource, dateStr)) return 0;
+  if (!opts.ignoreHoliday && holidayOn(dateStr)) return 0;
+  if (!opts.ignoreLeave && leaveOn(dateStr, resource.id)) return 0;
+  const monthKey = dateStr.slice(0, 7);
+  const weekNum = weekNumFor(dateObj);
+  if (isResourceUnbillable(monthKey, resource.id, weekNum)) return 0;
+  return baseHoursFor(resolveBillingType(monthKey, resource.id, dateStr, weekNum));
+}
+
+function holidayCost(dateStr) {
+  return roundToQuarter(state.resourceList.reduce((sum, r) => sum + baseBillingOn(r, dateStr, { ignoreHoliday: true }), 0));
+}
+
+/**
+ * Leave the way people talk about it: runs of days with the same person, type and colour.
+ * A run carries on over weekends and public holidays, so Fri + Mon reads as one entry.
+ */
+function collectLeaveRanges(startStr, endStr) {
+  const ranges = [];
+  const open = new Map();
+  for (let dateStr = startStr; dateStr <= endStr; dateStr = addDays(dateStr, 1)) {
+    const md = state.monthDataByKey[dateStr.slice(0, 7)];
+    const entries = (md && md.leaves[dateStr]) || {};
+    const seen = new Set();
+    Object.keys(entries).forEach(resourceId => {
+      const resource = state.resourceList.find(r => r.id === resourceId);
+      if (!resource) return;
+      const entry = entries[resourceId];
+      const label = entry.label || 'Leave';
+      const color = safeColor(entry.color, LEAVE_COLORS[0]);
+      const key = `${resourceId}|${label}|${color}`;
+      seen.add(key);
+      let range = open.get(key);
+      if (!range) {
+        range = { resource, label, color, start: dateStr, end: dateStr, dates: [] };
+        open.set(key, range);
+        ranges.push(range);
+      }
+      range.end = dateStr;
+      range.dates.push(dateStr);
+    });
+    if (isWorkingDate(dateStr)) open.forEach((range, key) => { if (!seen.has(key)) open.delete(key); });
+  }
+  ranges.forEach(range => {
+    range.workingDays = range.dates.filter(isWorkingDate).length;
+    range.hours = roundToQuarter(range.dates.reduce((sum, d) => sum + baseBillingOn(range.resource, d, { ignoreLeave: true }), 0));
+  });
+  return ranges.sort((a, b) => a.start.localeCompare(b.start) || a.resource.name.localeCompare(b.resource.name));
+}
+
+/** First working day after a leave run that the person isn't also away. */
+function backOn(range) {
+  let d = addDays(range.end, 1);
+  for (let i = 0; i < 90 && (!isWorkingDate(d) || leaveOn(d, range.resource.id)); i++) d = addDays(d, 1);
+  return d;
+}
+
+function removeLeaveRange(range) {
+  pushUndo(`Remove ${range.resource.name}'s ${range.label}`);
+  range.dates.forEach(dateStr => {
+    const md = state.monthDataByKey[dateStr.slice(0, 7)];
+    if (!md || !md.leaves[dateStr]) return;
+    delete md.leaves[dateStr][range.resource.id];
+    if (!Object.keys(md.leaves[dateStr]).length) delete md.leaves[dateStr];
+  });
+  saveState();
+  renderAll();
+  showToast(`Removed ${range.resource.name}'s ${range.label} (${pluralize(range.dates.length, 'day')})`, UNDO_TOAST);
+}
+
+/* =========================================================
    RENDER: RESOURCES TAB
    ========================================================= */
 
+let resourceFilter = '';
+let resourceSort = 'order'; // 'order' | 'name' | 'hours' | 'util' | 'leave'
+
 function renderResourcesTab() {
   const monthKey = getCurrentMonthKey();
-  const weeks = buildCalendarWeeks(currentYear, currentMonth);
-  const listEl = document.getElementById('resourceList');
-  const emptyEl = document.getElementById('resourceEmptyState');
+  const monthData = getMonthData(monthKey);
   const capacity = computeMonthCapacity(currentYear, currentMonth);
+  const matrix = buildDayMatrix(capacity);
+  const stats = new Map(matrix.rows.map(row => [row.resource.id, summarizeRow(row, capacity, null)]));
+  const team = sumStats(Array.from(stats.values()));
+  const dates = capacity.orderedDates;
+  const ctx = {
+    monthKey, monthData, capacity, matrix, stats, team,
+    targets: getResourceTargets(monthData),
+    goal: getSettings().utilizationGoal,
+    monthStartStr: dates[0].dateStr,
+    monthEndStr: dates[dates.length - 1].dateStr,
+    todayStr: dateKeyFromDate(today)
+  };
 
+  const hasPeople = state.resourceList.length > 0;
+  document.getElementById('resourceEmptyState').hidden = hasPeople;
+  document.getElementById('resourceSummary').hidden = !hasPeople;
+  if (hasPeople) renderResourceSummary(ctx);
+
+  const query = resourceFilter.trim().toLowerCase();
+  let people = state.resourceList.filter(r => !query || r.name.toLowerCase().includes(query));
+  // People not on the project this month always sort last: they have nothing to rank on.
+  const activeFirst = (a, b) => Number(!stats.has(a.id)) - Number(!stats.has(b.id));
+  const stat = (r, key, fallback) => (stats.has(r.id) && stats.get(r.id)[key] != null ? stats.get(r.id)[key] : fallback);
+  const sorters = {
+    name: (a, b) => a.name.localeCompare(b.name),
+    hours: (a, b) => activeFirst(a, b) || stat(b, 'billableHours', 0) - stat(a, 'billableHours', 0),
+    util: (a, b) => activeFirst(a, b) || stat(a, 'utilization', Infinity) - stat(b, 'utilization', Infinity),
+    leave: (a, b) => activeFirst(a, b) || stat(b, 'leaveDays', 0) - stat(a, 'leaveDays', 0)
+  };
+  if (sorters[resourceSort]) people = people.slice().sort((a, b) => sorters[resourceSort](a, b) || a.name.localeCompare(b.name));
+
+  const filterEmpty = document.getElementById('resourceFilterEmpty');
+  filterEmpty.hidden = !(query && hasPeople && !people.length);
+  filterEmpty.textContent = `No one matches "${resourceFilter.trim()}".`;
+
+  const listEl = document.getElementById('resourceList');
   listEl.innerHTML = '';
-  emptyEl.hidden = state.resourceList.length > 0;
+  people.forEach(resource => listEl.appendChild(buildResourceCard(resource, ctx)));
+}
 
-  state.resourceList.forEach(resource => {
-    const override = getResourceOverride(monthKey, resource.id);
-    const monthTotal = Object.values(capacity.resourceWeekTotals[resource.id] || {})
-      .reduce((sum, v) => sum + v, 0);
-    const activeThisMonth = isResourceActiveInMonth(resource, currentYear, currentMonth);
-    const card = document.createElement('div');
-    card.className = 'resource-card';
+function renderResourceSummary({ monthData, capacity, matrix, stats, team, goal, monthStartStr, monthEndStr }) {
+  const targetTotal = getTargetTotal(monthData);
+  const grand = capacity.grandTotal;
+  const attain = targetTotal > 0 ? grand / targetTotal : null;
+  const people = matrix.resources.length;
+  const joining = matrix.resources.filter(r => r.startDate && r.startDate > monthStartStr).length;
+  const leaving = matrix.resources.filter(r => r.endDate && r.endDate < monthEndStr).length;
+  const notAssigned = state.resourceList.length - people;
+  const onLeave = Array.from(stats.values()).filter(s => s.leaveDays > 0).length;
+  const util = team.utilization;
+  const movement = [];
+  if (joining) movement.push(`${joining} joining`);
+  if (leaving) movement.push(`${leaving} rolling off`);
+  if (notAssigned) movement.push(`${notAssigned} not assigned`);
 
-    const top = document.createElement('div');
-    top.className = 'resource-card-top' + (activeThisMonth ? '' : ' is-inactive-period');
+  const cards = [
+    {
+      label: 'People this month', value: String(people), unit: people === 1 ? 'person' : 'people', accent: 'var(--brand)',
+      sub: movement.join(' · ') || (people ? 'Everyone is on the project all month' : 'No one is assigned this month')
+    },
+    {
+      label: 'Planned hours', value: formatHours(grand), unit: 'h', accent: 'var(--brand-2)',
+      meter: attain, meterLabel: attain == null ? 'No target set' : `${Math.round(attain * 100)}% of the ${formatHours(targetTotal)}h target`,
+      sub: people ? `Avg ${formatAvg(grand / people)}h per person` : 'Nothing planned'
+    },
+    {
+      label: 'Team utilization', value: util == null ? '—' : String(Math.round(util * 100)), unit: util == null ? '' : '%',
+      accent: 'var(--full)', meter: util, meterGoal: goal / 100,
+      pill: util == null ? null : (util * 100 >= goal ? { text: 'Goal met', tone: 'pos' } : { text: `Goal ${goal}%`, tone: 'warn' }),
+      sub: `${formatHours(team.billableHours)}h of ${formatHours(team.maxHours)}h available`
+    },
+    {
+      label: 'Leave', value: String(team.leaveDays), unit: team.leaveDays === 1 ? 'day' : 'days', accent: 'var(--leave)',
+      sub: team.leaveDays ? `${formatHours(team.leaveHours)}h of billing lost · ${pluralize(onLeave, 'person', 'people')}` : 'No leave booked'
+    }
+  ];
+  document.getElementById('resourceSummary').innerHTML = cards.map(kpiHtml).join('');
+}
 
-    const colorInput = document.createElement('input');
-    colorInput.type = 'color';
-    colorInput.className = 'resource-dot-input';
-    colorInput.value = getResourceColor(resource.id);
-    colorInput.title = 'Change resource colour';
-    colorInput.setAttribute('aria-label', `${resource.name} colour`);
-    colorInput.addEventListener('input', () => {
-      resource.color = colorInput.value;
-      saveState();
-      renderCalendarTab();
-      renderCalcTab();
+function resourceBadges(resource, override, active, ctx) {
+  const fmt = dateStr => formatShortDate(dateFromKey(dateStr));
+  if (!active) {
+    if (resource.startDate && resource.startDate > ctx.monthEndStr) return [{ text: `Starts ${fmt(resource.startDate)}`, tone: 'neutral' }];
+    if (resource.endDate && resource.endDate < ctx.monthStartStr) return [{ text: `Ended ${fmt(resource.endDate)}`, tone: 'neutral' }];
+    return [{ text: 'Not assigned', tone: 'neutral' }];
+  }
+  // Only what's out of the ordinary; a plain billable month needs no badge.
+  const badges = override.unbillableMonth ? [{ text: 'Unbillable this month', tone: 'warn' }] : [];
+  const unbillableWeeks = Object.keys(override.unbillableWeeks).length;
+  if (!override.unbillableMonth && unbillableWeeks) badges.push({ text: `${pluralize(unbillableWeeks, 'week')} unbillable`, tone: 'warn' });
+  if (resource.startDate && resource.startDate > ctx.monthStartStr) {
+    badges.push({ text: `${resource.startDate > ctx.todayStr ? 'Joins' : 'Joined'} ${fmt(resource.startDate)}`, tone: 'neutral' });
+  }
+  if (resource.endDate && resource.endDate < ctx.monthEndStr) {
+    badges.push({ text: `${resource.endDate >= ctx.todayStr ? 'Rolls off' : 'Rolled off'} ${fmt(resource.endDate)}`, tone: 'neutral' });
+  }
+  const todayInMonth = ctx.todayStr >= ctx.monthStartStr && ctx.todayStr <= ctx.monthEndStr;
+  if (todayInMonth && isWorkingDate(ctx.todayStr) && leaveOn(ctx.todayStr, resource.id)) badges.push({ text: 'On leave today', tone: 'neg' });
+  return badges;
+}
+
+function resourceStatsHtml(resource, s, ctx) {
+  const id = resource.id;
+  const target = typeof ctx.targets[id] === 'number' ? ctx.targets[id] : null;
+  const variance = target == null ? null : roundToQuarter(s.billableHours - target);
+  const pctVal = s.utilization == null ? null : Math.round(s.utilization * 100);
+  const utilCls = pctVal == null ? '' : (pctVal >= ctx.goal ? 'high' : (pctVal >= ctx.goal - 15 ? '' : 'low'));
+  const leaveChips = Array.from(s.leaveGroups.values()).map(g =>
+    `<span class="leave-chip" style="--chip:${g.color}" title="${escapeAttr(g.dates.map(formatShortDate).join(', '))}">${escapeHtml(g.label)} ×${g.dates.length}</span>`).join('');
+  const tiles = [
+    {
+      label: 'Planned', value: `${formatHours(s.billableHours)}h`,
+      sub: `of ${formatHours(s.maxHours)}h available${s.otHours ? ` · ${formatHours(s.otHours)}h weekend` : ''}`
+    },
+    {
+      label: 'Days worked', value: `${s.workedDays}<span class="num-of"> / ${s.availableDays}</span>`, raw: true,
+      sub: `${s.fullDays} full · ${s.partialDays} partial${s.unbillableDays ? ` · ${s.unbillableDays} unbillable` : ''}`
+    },
+    {
+      label: 'Leave', value: s.leaveDays ? `${s.leaveDays}d` : '0',
+      sub: s.leaveDays ? `${formatHours(s.leaveHours)}h of billing lost` : 'None booked',
+      extra: leaveChips ? `<div class="leave-chips start">${leaveChips}</div>` : ''
+    },
+    {
+      label: 'Utilization', value: pctVal == null ? '—' : `${pctVal}%`,
+      extra: pctVal == null ? '' : `<div class="util-track"><div class="util-fill ${utilCls}" style="width:${Math.min(100, pctVal)}%"></div><i class="util-goal" style="left:${ctx.goal}%"></i></div>`,
+      sub: `Goal ${ctx.goal}%`
+    },
+    {
+      label: 'Target', value: target == null ? '—' : `${formatHours(target)}h`,
+      sub: variance == null ? 'Set one in Calculations' : `<span class="${variance >= 0 ? 'pos-text' : 'neg-text'}">${formatSigned(variance)}h</span> plan vs target`,
+      rawSub: variance != null
+    }
+  ];
+  const rate = getRate(id);
+  if (hasRates()) {
+    tiles.push({
+      label: 'Value', value: rate == null ? '—' : formatMoney(s.billableHours * rate),
+      sub: rate == null ? 'No rate set' : `${formatMoney(rate)} per hour`
     });
-    top.appendChild(colorInput);
+  }
+  return `<div class="rc-stats">${tiles.map(t => `
+    <div class="rc-stat">
+      <span class="rc-stat-label">${t.label}</span>
+      <span class="rc-stat-value">${t.raw ? t.value : escapeHtml(t.value)}</span>
+      ${t.extra || ''}
+      <span class="rc-stat-sub">${t.rawSub ? t.sub : escapeHtml(t.sub)}</span>
+    </div>`).join('')}</div>`;
+}
 
-    const nameInput = document.createElement('input');
-    nameInput.className = 'resource-name-input';
-    nameInput.value = resource.name;
-    nameInput.setAttribute('aria-label', 'Resource name');
-    nameInput.dataset.focusKey = `name-${resource.id}`;
-    nameInput.addEventListener('change', () => {
-      resource.name = nameInput.value.trim() || resource.name;
-      saveState();
-      renderAll();
+function resourceStripHtml(resource, row, s, ctx) {
+  const summary = `${resource.name} in ${formatMonthLabel(currentYear, currentMonth)}: ${pluralize(s.workedDays, 'working day')}, `
+    + `${pluralize(s.leaveDays, 'leave day')}, ${pluralize(s.holidayDays, 'holiday')}, ${pluralize(s.unbillableDays, 'unbillable day')}.`;
+  const cells = ctx.capacity.orderedDates.map((day, i) => {
+    const c = describeCell(row.cells[i], day);
+    const tip = `${shortDay(day.dateStr)}: ${c.tip}. Click to edit the day.`;
+    return `<span class="rc-day ${c.cls}${day.dateStr === ctx.todayStr ? ' is-today' : ''}" data-strip-date="${day.dateStr}"`
+      + `${c.style ? ` style="${c.style}"` : ''} title="${escapeAttr(tip)}"><small>${day.dateObj.getDate()}</small><b>${c.text}</b></span>`;
+  }).join('');
+  return `<div class="rc-strip-wrap"><div class="rc-strip" role="img" aria-label="${escapeAttr(summary)}">${cells}</div></div>`;
+}
+
+function buildResourceCard(resource, ctx) {
+  const { monthKey, capacity, matrix, stats } = ctx;
+  const override = getResourceOverride(monthKey, resource.id);
+  const row = matrix.byId.get(resource.id);
+  const active = !!row;
+  const s = active ? stats.get(resource.id) : null;
+  const monthLabel = formatMonthLabel(currentYear, currentMonth);
+  const color = getResourceColor(resource.id);
+
+  const card = document.createElement('article');
+  card.className = 'resource-card' + (active ? '' : ' is-inactive');
+  card.setAttribute('aria-label', resource.name);
+
+  /* ---- Head: avatar, name, badges, actions ---- */
+  const head = document.createElement('div');
+  head.className = 'rc-head';
+
+  const avatar = document.createElement('label');
+  avatar.className = 'rc-avatar';
+  avatar.style.background = color;
+  avatar.style.color = readableInk(color);
+  avatar.title = 'Change colour';
+  const initials = document.createElement('span');
+  initials.setAttribute('aria-hidden', 'true');
+  initials.textContent = initialsFor(resource.name);
+  avatar.appendChild(initials);
+  const colorInput = document.createElement('input');
+  colorInput.type = 'color';
+  colorInput.className = 'rc-color-input';
+  colorInput.value = color;
+  colorInput.setAttribute('aria-label', `${resource.name} colour`);
+  colorInput.dataset.focusKey = `color-${resource.id}`;
+  colorInput.addEventListener('input', () => {
+    resource.color = colorInput.value;
+    avatar.style.background = colorInput.value;
+    avatar.style.color = readableInk(colorInput.value);
+    saveState();
+    // Not this tab: rebuilding the card would close the colour picker mid-drag.
+    renderCalendarTab();
+    renderLeavesTab();
+    renderCalcTab();
+  });
+  avatar.appendChild(colorInput);
+  head.appendChild(avatar);
+
+  const title = document.createElement('div');
+  title.className = 'rc-title';
+  const nameRow = document.createElement('div');
+  nameRow.className = 'rc-name-row';
+  const nameInput = document.createElement('input');
+  nameInput.className = 'resource-name-input';
+  nameInput.value = resource.name;
+  nameInput.maxLength = 60;
+  nameInput.setAttribute('aria-label', 'Resource name');
+  nameInput.dataset.focusKey = `name-${resource.id}`;
+  nameInput.addEventListener('change', () => {
+    const name = nameInput.value.trim();
+    if (!name || name === resource.name) { nameInput.value = resource.name; return; }
+    pushUndo(`Rename ${resource.name}`);
+    resource.name = name;
+    saveState();
+    renderAll();
+  });
+  nameRow.appendChild(nameInput);
+  const badges = document.createElement('div');
+  badges.className = 'rc-badges';
+  badges.innerHTML = resourceBadges(resource, override, active, ctx)
+    .map(b => `<span class="pill pill-${b.tone}">${escapeHtml(b.text)}</span>`).join('');
+  nameRow.appendChild(badges);
+  title.appendChild(nameRow);
+  const sub = document.createElement('div');
+  sub.className = 'rc-sub';
+  sub.textContent = active ? describeBillingDefault(monthKey, resource) : `Not on the project in ${monthLabel}`;
+  title.appendChild(sub);
+  head.appendChild(title);
+
+  const actions = document.createElement('div');
+  actions.className = 'rc-actions';
+
+  const monthSelect = document.createElement('select');
+  monthSelect.className = 'month-default-select';
+  monthSelect.innerHTML = `
+    <option value="full">Full days (${formatHours(fullDayHours())}h)</option>
+    <option value="partial">Partial days (${formatHours(partialDayHours())}h)</option>
+    <option value="unbillable">Unbillable this month</option>
+  `;
+  monthSelect.value = override.unbillableMonth ? 'unbillable' : override.month;
+  monthSelect.disabled = !active;
+  monthSelect.title = `Default billing for ${monthLabel}`;
+  monthSelect.setAttribute('aria-label', `${resource.name} billing default for ${monthLabel}`);
+  monthSelect.dataset.focusKey = `month-${resource.id}`;
+  monthSelect.addEventListener('change', () => {
+    pushUndo(`${resource.name} billing default`);
+    if (monthSelect.value === 'unbillable') {
+      override.unbillableMonth = true;
+    } else {
+      override.unbillableMonth = false;
+      override.month = monthSelect.value;
+    }
+    saveState();
+    renderAll();
+  });
+  actions.appendChild(monthSelect);
+
+  const amendBtn = document.createElement('button');
+  amendBtn.type = 'button';
+  amendBtn.className = 'soft-btn btn-sm';
+  amendBtn.innerHTML = `${svgIcon('sliders')}<span>Amend</span>`;
+  amendBtn.title = 'Change billing, effort or leave over a date range';
+  amendBtn.setAttribute('aria-label', `Amend ${resource.name}`);
+  amendBtn.dataset.focusKey = `amend-${resource.id}`;
+  amendBtn.disabled = !active;
+  amendBtn.addEventListener('click', () => openAmendModal(resource.id, null));
+  actions.appendChild(amendBtn);
+
+  const leaveBtn = document.createElement('button');
+  leaveBtn.type = 'button';
+  leaveBtn.className = 'soft-btn btn-sm';
+  leaveBtn.innerHTML = `${svgIcon('calendarX')}<span>Leave</span>`;
+  leaveBtn.title = `Book leave for ${resource.name}`;
+  leaveBtn.setAttribute('aria-label', `Book leave for ${resource.name}`);
+  leaveBtn.dataset.focusKey = `leave-${resource.id}`;
+  leaveBtn.disabled = !active;
+  leaveBtn.addEventListener('click', () => openAmendModal(resource.id, null, 'leave'));
+  actions.appendChild(leaveBtn);
+
+  const removeBtn = document.createElement('button');
+  removeBtn.type = 'button';
+  removeBtn.className = 'icon-action danger';
+  removeBtn.innerHTML = svgIcon('trash');
+  removeBtn.title = `Remove ${resource.name} from the project`;
+  removeBtn.setAttribute('aria-label', `Remove ${resource.name}`);
+  removeBtn.addEventListener('click', () => {
+    if (!confirm(`Remove ${resource.name} from this project? This clears their data for all months.`)) return;
+    pushUndo(`Remove ${resource.name}`);
+    state.resourceList = state.resourceList.filter(r => r.id !== resource.id);
+    Object.values(state.monthDataByKey).forEach(md => {
+      delete md.resourceOverrides[resource.id];
+      if (md.resourceTargets) delete md.resourceTargets[resource.id];
+      Object.keys(md.leaves).forEach(dateStr => {
+        delete md.leaves[dateStr][resource.id];
+        if (!Object.keys(md.leaves[dateStr]).length) delete md.leaves[dateStr];
+      });
     });
-    top.appendChild(nameInput);
+    delete getSettings().rates[resource.id];
+    saveState();
+    renderAll();
+    showToast(`${resource.name} removed`, UNDO_TOAST);
+  });
+  actions.appendChild(removeBtn);
+  head.appendChild(actions);
+  card.appendChild(head);
 
-    const monthSelect = document.createElement('select');
-    monthSelect.className = 'month-default-select';
-    monthSelect.innerHTML = `
-      <option value="full">Full day (${formatHours(fullDayHours())}h) default</option>
-      <option value="partial">Partial day (${formatHours(partialDayHours())}h) default</option>
-      <option value="unbillable">Unbillable this month</option>
-    `;
-    monthSelect.value = override.unbillableMonth ? 'unbillable' : override.month;
-    monthSelect.setAttribute('aria-label', `${resource.name} billing default for ${formatMonthLabel(currentYear, currentMonth)}`);
-    monthSelect.dataset.focusKey = `month-${resource.id}`;
-    monthSelect.addEventListener('change', () => {
-      pushUndo(`${resource.name} billing default`);
-      if (monthSelect.value === 'unbillable') {
-        override.unbillableMonth = true;
-      } else {
-        override.unbillableMonth = false;
-        override.month = monthSelect.value;
-      }
-      saveState();
-      renderAll(); // the card's own hours chip changes too
-    });
-    top.appendChild(monthSelect);
+  /* ---- Body: month stats and the day strip ---- */
+  if (active) {
+    const body = document.createElement('div');
+    body.className = 'rc-body';
+    body.innerHTML = resourceStatsHtml(resource, s, ctx) + resourceStripHtml(resource, row, s, ctx);
+    card.appendChild(body);
+  } else {
+    const note = document.createElement('p');
+    note.className = 'rc-note';
+    note.textContent = `Not assigned in ${monthLabel}. Change the dates below to bring ${resource.name} onto this month.`;
+    card.appendChild(note);
+  }
 
-    const totalChip = document.createElement('span');
-    totalChip.className = 'resource-total-chip';
-    totalChip.textContent = `${formatHours(monthTotal)}h`;
-    totalChip.title = `${resource.name}'s planned hours for ${formatMonthLabel(currentYear, currentMonth)}`;
-    top.appendChild(totalChip);
+  /* ---- Plan: assignment dates and week-by-week billing ---- */
+  const plan = document.createElement('div');
+  plan.className = 'rc-plan';
 
-    const removeBtn = document.createElement('button');
-    removeBtn.className = 'danger-btn';
-    removeBtn.textContent = 'Remove';
-    removeBtn.setAttribute('aria-label', `Remove ${resource.name}`);
-    removeBtn.addEventListener('click', () => {
-      if (confirm(`Remove ${resource.name} from this project? This clears their data for all months.`)) {
-        pushUndo(`Remove ${resource.name}`);
-        state.resourceList = state.resourceList.filter(r => r.id !== resource.id);
-        Object.values(state.monthDataByKey).forEach(md => {
-          delete md.resourceOverrides[resource.id];
-          if (md.resourceTargets) delete md.resourceTargets[resource.id];
-          Object.keys(md.leaves).forEach(dateStr => {
-            delete md.leaves[dateStr][resource.id];
-            if (!Object.keys(md.leaves[dateStr]).length) delete md.leaves[dateStr];
-          });
-        });
-        delete getSettings().rates[resource.id];
-        saveState();
-        renderAll();
-        showToast(`${resource.name} removed`, UNDO_TOAST);
-      }
-    });
-    top.appendChild(removeBtn);
+  const assignRow = document.createElement('div');
+  assignRow.className = 'resource-assign-row';
+  const assignLabel = document.createElement('span');
+  assignLabel.className = 'assign-label';
+  assignLabel.textContent = 'On project';
+  assignRow.appendChild(assignLabel);
 
-    card.appendChild(top);
+  const startInput = document.createElement('input');
+  startInput.type = 'date';
+  startInput.value = resource.startDate || '';
+  startInput.setAttribute('aria-label', `${resource.name} start date`);
+  startInput.dataset.focusKey = `start-${resource.id}`;
+  startInput.addEventListener('change', () => {
+    startInput.setCustomValidity('');
+    if (startInput.value && resource.endDate && startInput.value > resource.endDate) {
+      // A start after the end left the resource silently never assigned.
+      startInput.setCustomValidity('Start date must be on or before the end date');
+      startInput.reportValidity();
+      return;
+    }
+    pushUndo(`${resource.name} start date`);
+    resource.startDate = startInput.value || null;
+    if (resource.startDate) resetAssignedMonthsToFull(resource);
+    saveState();
+    renderAll();
+  });
+  assignRow.appendChild(startInput);
 
-    const assignRow = document.createElement('div');
-    assignRow.className = 'resource-assign-row';
-    const assignLabel = document.createElement('span');
-    assignLabel.className = 'assign-label';
-    assignLabel.textContent = 'Assigned';
-    assignRow.appendChild(assignLabel);
+  const assignTo = document.createElement('span');
+  assignTo.className = 'assign-to';
+  assignTo.textContent = 'to';
+  assignRow.appendChild(assignTo);
 
-    const startInput = document.createElement('input');
-    startInput.type = 'date';
-    startInput.value = resource.startDate || '';
-    startInput.setAttribute('aria-label', `${resource.name} start date`);
-    startInput.dataset.focusKey = `start-${resource.id}`;
-    startInput.addEventListener('change', () => {
-      startInput.setCustomValidity('');
-      if (startInput.value && resource.endDate && startInput.value > resource.endDate) {
-        // A start after the end left the resource silently never assigned.
-        startInput.setCustomValidity('Start date must be on or before the end date');
-        startInput.reportValidity();
-        return;
-      }
-      pushUndo(`${resource.name} start date`);
-      resource.startDate = startInput.value || null;
-      if (resource.startDate) {
-        resetAssignedMonthsToFull(resource);
-        monthSelect.value = override.unbillableMonth ? 'unbillable' : override.month;
-      }
-      saveState();
-      renderAll();
-    });
-    assignRow.appendChild(startInput);
+  const endInput = document.createElement('input');
+  endInput.type = 'date';
+  endInput.value = resource.endDate || '';
+  endInput.setAttribute('aria-label', `${resource.name} end date`);
+  endInput.dataset.focusKey = `end-${resource.id}`;
+  endInput.addEventListener('change', () => {
+    endInput.setCustomValidity('');
+    if (startInput.value && endInput.value && endInput.value < startInput.value) {
+      endInput.setCustomValidity('End date must be on or after the start date');
+      endInput.reportValidity();
+      return;
+    }
+    pushUndo(`${resource.name} end date`);
+    resource.endDate = endInput.value || null;
+    saveState();
+    renderAll();
+  });
+  assignRow.appendChild(endInput);
 
-    const assignTo = document.createElement('span');
-    assignTo.className = 'assign-to';
-    assignTo.textContent = 'to';
-    assignRow.appendChild(assignTo);
+  const assignHint = document.createElement('span');
+  assignHint.className = 'assign-hint';
+  assignHint.textContent = 'Blank means open-ended';
+  assignRow.appendChild(assignHint);
+  plan.appendChild(assignRow);
 
-    const endInput = document.createElement('input');
-    endInput.type = 'date';
-    endInput.value = resource.endDate || '';
-    endInput.setAttribute('aria-label', `${resource.name} end date`);
-    endInput.dataset.focusKey = `end-${resource.id}`;
-    endInput.addEventListener('change', () => {
-      endInput.setCustomValidity('');
-      if (startInput.value && endInput.value && endInput.value < startInput.value) {
-        endInput.setCustomValidity('End date must be on or after the start date');
-        endInput.reportValidity();
-        return;
-      }
-      pushUndo(`${resource.name} end date`);
-      resource.endDate = endInput.value || null;
-      saveState();
-      renderAll();
-    });
-    assignRow.appendChild(endInput);
-
-    const assignHint = document.createElement('span');
-    assignHint.className = 'assign-hint';
-    assignHint.textContent = 'Leave blank for indefinite';
-    assignRow.appendChild(assignHint);
-
-    card.appendChild(assignRow);
-
+  if (active) {
     const weekRow = document.createElement('div');
     weekRow.className = 'resource-week-row';
-    weeks.forEach((week, idx) => {
+    capacity.weeks.forEach((week, idx) => {
       const weekNum = idx + 1;
-      const hasInMonthDay = week.some(d => d.getMonth() === currentMonth);
-      if (!hasInMonthDay) return;
+      const inMonth = week.filter(d => d.getMonth() === currentMonth);
+      if (!inMonth.length) return;
 
       const wrap = document.createElement('div');
       wrap.className = 'week-toggle';
-      const weekStartStr = dateKeyFromDate(week[0]);
-      const weekEndStr = dateKeyFromDate(week[6]);
-      const assignedThisWeek = isResourceAssignedDuringRange(resource, weekStartStr, weekEndStr);
+      const assignedThisWeek = isResourceAssignedDuringRange(resource, dateKeyFromDate(week[0]), dateKeyFromDate(week[6]));
       if (!assignedThisWeek) wrap.classList.add('is-inactive-period');
 
+      const first = inMonth[0];
+      const last = inMonth[inMonth.length - 1];
       const label = document.createElement('span');
-      label.textContent = `Week ${weekNum}`;
+      label.className = 'week-name';
+      label.textContent = `Week ${weekNum} · ${first.getDate()}${first.getTime() === last.getTime() ? '' : `–${last.getDate()}`}`;
       wrap.appendChild(label);
 
       const sel = document.createElement('select');
@@ -917,7 +1320,7 @@ function renderResourcesTab() {
       sel.setAttribute('aria-label', `${resource.name} billing for week ${weekNum}`);
       sel.dataset.focusKey = `week-${resource.id}-${weekNum}`;
       sel.innerHTML = `
-        <option value="">Inherit month</option>
+        <option value="">Month default</option>
         <option value="full">Full (${formatHours(fullDayHours())}h)</option>
         <option value="partial">Partial (${formatHours(partialDayHours())}h)</option>
         <option value="unbillable">Unbillable</option>
@@ -938,13 +1341,33 @@ function renderResourcesTab() {
       });
       wrap.appendChild(sel);
 
+      const hours = document.createElement('span');
+      hours.className = 'week-hours';
+      hours.textContent = `${formatHours(roundToQuarter(capacity.resourceWeekTotals[resource.id][weekNum] || 0))}h`;
+      wrap.appendChild(hours);
+
       weekRow.appendChild(wrap);
     });
-    card.appendChild(weekRow);
-
-    listEl.appendChild(card);
-  });
+    plan.appendChild(weekRow);
+  }
+  card.appendChild(plan);
+  return card;
 }
+
+document.getElementById('resourceList').addEventListener('click', e => {
+  const day = e.target.closest('[data-strip-date]');
+  if (day) openDayModal(new Date(day.dataset.stripDate + 'T00:00:00'));
+});
+
+document.getElementById('resourceSearch').addEventListener('input', e => {
+  resourceFilter = e.target.value;
+  renderResourcesTab();
+});
+
+document.getElementById('resourceSort').addEventListener('change', e => {
+  resourceSort = e.target.value;
+  renderResourcesTab();
+});
 
 document.getElementById('addResourceForm').addEventListener('submit', e => {
   e.preventDefault();
@@ -956,6 +1379,7 @@ document.getElementById('addResourceForm').addEventListener('submit', e => {
     input.select();
     return;
   }
+  pushUndo(`Add ${name}`);
   state.resourceList.push({
     id: 'res_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
     name,
@@ -965,140 +1389,291 @@ document.getElementById('addResourceForm').addEventListener('submit', e => {
   });
   saveState();
   input.value = '';
+  // A filter that hides the new person would look like the add failed.
+  resourceFilter = '';
+  document.getElementById('resourceSearch').value = '';
   renderAll();
+  showToast(`${name} added on full days`, UNDO_TOAST);
 });
 
 /* =========================================================
    RENDER: CALENDAR TAB
    ========================================================= */
 
+let calendarPerson = 'team';     // 'team' or a resource id
+let calendarFocusDate = null;    // the day cell that stays in the tab order
+
 function renderCalendarTab() {
   const monthKey = getCurrentMonthKey();
-  const weeks = buildCalendarWeeks(currentYear, currentMonth);
+  const monthData = getMonthData(monthKey);
+  const capacity = computeMonthCapacity(currentYear, currentMonth);
+  const matrix = buildDayMatrix(capacity);
+  const days = summarizeDays(matrix, capacity);
+  const targetTotal = getTargetTotal(monthData);
+  const pace = computePace(capacity, targetTotal);
+  const full = fullDayHours();
+  const dates = capacity.orderedDates;
+  const firstStr = dates[0].dateStr;
+  const lastStr = dates[dates.length - 1].dateStr;
+
+  const select = document.getElementById('calendarPersonSelect');
+  if (calendarPerson !== 'team' && !matrix.byId.has(calendarPerson)) calendarPerson = 'team';
+  select.innerHTML = '<option value="team">Whole team</option>'
+    + matrix.resources.map(r => `<option value="${r.id}">${escapeHtml(r.name)}</option>`).join('');
+  select.value = calendarPerson;
+  const personRow = calendarPerson === 'team' ? null : matrix.byId.get(calendarPerson);
+
+  renderCalendarSummary({ capacity, matrix, targetTotal, personRow, monthData });
+  renderCalendarLegend(personRow);
+
+  const tabDate = calendarFocusDate && calendarFocusDate >= firstStr && calendarFocusDate <= lastStr
+    ? calendarFocusDate
+    : (pace.todayStr >= firstStr && pace.todayStr <= lastStr ? pace.todayStr : firstStr);
+
   const grid = document.getElementById('calendarGrid');
   grid.innerHTML = '';
+  grid.classList.toggle('is-person', !!personRow);
 
-  ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].forEach(label => {
+  ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun', 'Week'].forEach(label => {
     const el = document.createElement('div');
-    el.className = 'cal-weekday-label';
+    el.className = 'cal-weekday-label' + (label === 'Week' ? ' cal-week-head' : '');
     el.textContent = label;
     grid.appendChild(el);
   });
 
-  const maxPossibleHours = Math.max(state.resourceList.length * fullDayHours(), 1);
+  const indexByDate = new Map(dates.map((d, i) => [d.dateStr, i]));
+  const longDay = d => d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
 
-  weeks.forEach(week => {
+  capacity.weeks.forEach((week, wi) => {
     week.forEach(dateObj => {
-      const inMonth = dateObj.getMonth() === currentMonth;
       const cell = document.createElement('div');
       cell.className = 'cal-cell';
-
-      const dateEl = document.createElement('div');
-      dateEl.className = 'cal-date';
-      dateEl.textContent = dateObj.getDate();
-      cell.appendChild(dateEl);
-
-      if (!inMonth) {
+      if (dateObj.getMonth() !== currentMonth) {
         cell.classList.add('outside');
+        cell.setAttribute('aria-hidden', 'true');
+        cell.innerHTML = `<div class="cal-top"><span class="cal-date">${dateObj.getDate()}</span></div>`;
         grid.appendChild(cell);
         return;
       }
 
-      if (isSameDate(dateObj, today)) cell.classList.add('today');
-
       const dateStr = dateKeyFromDate(dateObj);
-      const monthData = getMonthData(monthKey);
-
-      if (isWeekend(dateObj)) {
-        cell.classList.add('weekend');
-        const tag = document.createElement('div');
-        tag.className = 'cal-tag';
-        tag.textContent = 'Weekend';
-        cell.appendChild(tag);
-      }
-
+      const i = indexByDate.get(dateStr);
+      const day = dates[i];
+      const info = days[i];
       const holiday = monthData.holidays[dateStr];
-      if (holiday) {
-        cell.classList.add('is-holiday');
-        const tag = document.createElement('div');
-        tag.className = 'cal-tag';
-        tag.textContent = holiday.label;
-        cell.appendChild(tag);
+      const isToday = dateStr === pace.todayStr;
+      if (isToday) cell.classList.add('today');
+      if (day.isWeekend) cell.classList.add('weekend');
+      if (holiday) cell.classList.add('is-holiday');
+
+      const top = `<div class="cal-top"><span class="cal-date">${dateObj.getDate()}</span>${isToday ? '<span class="cal-today-pill">Today</span>' : ''}</div>`;
+      const tag = holiday ? `<div class="cal-tag cal-tag-holiday">${escapeHtml(holiday.label)}</div>`
+        : (day.isWeekend ? '<div class="cal-tag">Weekend</div>' : '');
+      let body = '';
+      let barPct = 0;
+      let goalPct = null;
+      let under = false;
+      let ariaDetail = '';
+
+      if (personRow) {
+        const r = personRow.cells[i];
+        const c = describeCell(r, day);
+        cell.classList.add('ps', ...c.cls.split(' ').map(x => 'ps-' + x));
+        if (c.style) cell.style.cssText = c.style;
+        let main = '';
+        let meta = '';
+        if (r.status === 'working') {
+          main = `${formatHours(r.hours)}<small>h</small>`;
+          meta = `${r.billingType === 'full' ? 'Full' : 'Partial'} day${r.adjustment ? ` · ${formatSigned(r.adjustment)}h` : ''}${day.isWeekend ? ' · overtime' : ''}`;
+        } else if (r.status === 'leave') {
+          main = '<span class="cal-status">Leave</span>';
+          meta = `${escapeHtml(r.label || 'Leave')}${r.leaveBase ? ` · ${formatHours(r.leaveBase)}h lost` : ''}`;
+        } else if (r.status === 'unbillable') {
+          main = '<span class="cal-status">Unbillable</span>';
+        } else if (r.status === 'unassigned') {
+          main = '<span class="cal-status">Not assigned</span>';
+        }
+        body = `<div class="cal-foot"><div class="cal-hours">${main}</div>${meta ? `<div class="cal-meta">${meta}</div>` : ''}</div>`;
+        barPct = full ? (r.hours / full) * 100 : 0;
+        ariaDetail = c.tip;
+      } else {
+        let available = 0;
+        matrix.rows.forEach(row => {
+          const st = row.cells[i].status;
+          if (!day.isWeekend && (st === 'working' || st === 'leave')) available++;
+        });
+        const capHours = available * full;
+        const shown = info.onLeave.slice(0, 2).map(l =>
+          `<span class="cal-chip" style="--chip:${l.color}" title="${escapeAttr(`${l.resource.name}: ${l.label}`)}">${escapeHtml(l.resource.name.split(/\s+/)[0])}</span>`).join('');
+        const more = info.onLeave.length > 2 ? `<span class="cal-chip cal-more" title="${escapeAttr(info.onLeave.slice(2).map(l => l.resource.name).join(', '))}">+${info.onLeave.length - 2}</span>` : '';
+        const chips = info.onLeave.length ? `<div class="cal-chips" aria-hidden="true">${shown}${more}</div>` : '';
+        let meta = '';
+        if (holiday) meta = 'No billing';
+        else if (day.isWeekend) meta = day.total ? 'Weekend overtime' : '';
+        else if (available) meta = `${info.working} of ${available} in`;
+        else meta = 'No one assigned';
+        const showHours = !(day.isWeekend && !day.total) && !holiday;
+        body = `${chips}<div class="cal-foot">${showHours ? `<div class="cal-hours">${formatHours(day.total)}${capHours ? `<small>/ ${formatHours(capHours)}h</small>` : '<small>h</small>'}</div>` : ''}${meta ? `<div class="cal-meta">${meta}</div>` : ''}</div>`;
+        if (capHours) barPct = (day.total / capHours) * 100;
+        else if (day.total) barPct = 100;
+        if (!day.isWeekend && !holiday && pace.avgTarget > 0 && capHours) {
+          goalPct = Math.min(100, (pace.avgTarget / capHours) * 100);
+          under = day.total + 0.001 < pace.avgTarget;
+        }
+        ariaDetail = `${formatHours(day.total)} hours planned${capHours ? ` of ${formatHours(capHours)}` : ''}`
+          + `${info.onLeave.length ? `; on leave: ${info.onLeave.map(l => l.resource.name).join(', ')}` : ''}`
+          + `${goalPct != null ? (under ? '; below target pace' : '; at or above target pace') : ''}`;
       }
 
-      const weekNum = getWeekNumberForDate(dateObj, weeks);
-      const isWeekendDay = isWeekend(dateObj);
-      let dayTotal = 0;
-      const dotsWrap = document.createElement('div');
-      dotsWrap.className = 'cal-dots';
-      let hasDots = false;
+      const bar = `<div class="cal-bar-track" aria-hidden="true"><div class="cal-bar-fill${under ? ' is-under' : ''}" style="width:${Math.min(100, Math.max(0, barPct))}%"></div>`
+        + `${goalPct != null ? `<i class="cal-bar-goal" style="left:${goalPct}%"></i>` : ''}</div>`;
+      cell.innerHTML = top + tag + body + bar;
 
-      const dayResults = state.resourceList.map(resource => ({
-        resource,
-        result: computeResourceDay(monthKey, resource.id, dateObj, weekNum)
-      }));
-
-      dayResults.forEach(({ resource, result }) => {
-        dayTotal += result.hours;
-        const showDot = !holiday && (result.status === 'working' || !isWeekendDay);
-        if (showDot) {
-          const dot = document.createElement('span');
-          dot.className = 'dot';
-          if (result.status === 'leave') dot.style.background = safeColor(result.color, getResourceColor(resource.id));
-          else if (result.status === 'unbillable' || result.status === 'unassigned') dot.style.background = 'var(--ink-faint)';
-          else if (result.status === 'working' && result.billingType === 'full') dot.style.background = 'var(--full)';
-          else if (result.status === 'working') dot.style.background = 'var(--partial)';
-          dotsWrap.appendChild(dot);
-          hasDots = true;
-        }
-      });
-
-      if (hasDots) cell.appendChild(dotsWrap);
-
-      dayTotal = roundToQuarter(dayTotal);
-
-      const hoursEl = document.createElement('div');
-      hoursEl.className = 'cal-hours';
-      hoursEl.textContent = formatHours(dayTotal);
-      cell.appendChild(hoursEl);
-
-      const hoursLabel = document.createElement('div');
-      hoursLabel.className = 'cal-hours-label';
-      hoursLabel.textContent = 'hours';
-      cell.appendChild(hoursLabel);
-
-      const barTrack = document.createElement('div');
-      barTrack.className = 'cal-bar-track';
-      const barFill = document.createElement('div');
-      barFill.className = 'cal-bar-fill';
-      barFill.style.width = Math.min(100, (dayTotal / maxPossibleHours) * 100) + '%';
-      barTrack.appendChild(barFill);
-      cell.appendChild(barTrack);
-
-      const tooltipLines = dayResults.map(({ resource, result }) => {
-        let line = `${resource.name}: `;
-        if (result.status === 'leave') line += `On leave (${result.label || 'Leave'})`;
-        else if (result.status === 'unbillable') line += 'Unbillable this period';
-        else if (result.status === 'unassigned') line += 'Not assigned this period';
-        else if (result.status === 'weekend') line += 'Off (weekend)';
-        else line += `${formatHours(result.hours)}h`;
-        return line;
-      });
+      const tooltipLines = matrix.rows.map(row => `${row.resource.name}: ${describeCell(row.cells[i], day).tip}`);
       cell.title = `${formatShortDate(dateObj)}${holiday ? ' — ' + holiday.label : ''}\n${tooltipLines.join('\n')}`;
 
-      // Keyboard-reachable: the cell opens a dialog, so it needs to behave like a button.
-      cell.tabIndex = 0;
+      // Keyboard: one cell sits in the tab order; arrow keys move between days (see the grid's keydown).
+      cell.tabIndex = dateStr === tabDate ? 0 : -1;
       cell.dataset.date = dateStr;
       cell.setAttribute('role', 'button');
-      cell.setAttribute('aria-label', `${formatShortDate(dateObj)}, ${formatHours(dayTotal)} hours planned`);
-      cell.addEventListener('click', () => openDayModal(dateObj));
-      cell.addEventListener('keydown', e => {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDayModal(dateObj); }
-      });
+      cell.setAttribute('aria-label', `${longDay(dateObj)}${isToday ? ', today' : ''}${holiday ? `, public holiday: ${holiday.label}` : ''}. ${ariaDetail}`);
       grid.appendChild(cell);
     });
+
+    grid.appendChild(buildCalendarWeekCell(wi + 1, { capacity, days, pace, personRow }));
   });
 }
+
+function buildCalendarWeekCell(weekNum, { capacity, days, pace, personRow }) {
+  const dates = capacity.orderedDates;
+  const idx = dates.map((d, i) => i).filter(i => dates[i].weekNum === weekNum);
+  const cell = document.createElement('div');
+  cell.className = 'cal-week';
+  let hours = 0;
+  let leaveDays = 0;
+  idx.forEach(i => {
+    if (personRow) {
+      hours += personRow.cells[i].hours;
+      if (personRow.cells[i].status === 'leave' && !dates[i].isWeekend) leaveDays++;
+    } else {
+      hours += dates[i].total;
+      if (!dates[i].isWeekend) leaveDays += days[i].onLeave.length;
+    }
+  });
+  hours = roundToQuarter(hours);
+  let paceLine = '';
+  if (!personRow && pace.avgTarget > 0) {
+    const weekPace = idx.filter(i => !dates[i].isWeekend && !dates[i].isHoliday).length * pace.avgTarget;
+    const diff = toQuarterHour(hours - weekPace); // "-10h", not "-9.909h"
+    paceLine = `<div class="cal-meta ${diff >= 0 ? 'pos-text' : 'neg-text'}">${formatSigned(diff)}h vs pace</div>`;
+  }
+  cell.innerHTML = `<div class="cal-week-label">W${weekNum}</div>
+    <div class="cal-hours">${formatHours(hours)}<small>h</small></div>
+    ${paceLine}
+    ${leaveDays ? `<div class="cal-meta">${pluralize(leaveDays, personRow ? 'day' : 'person-day')} on leave</div>` : ''}`;
+  cell.setAttribute('aria-label', `Week ${weekNum}: ${formatHours(hours)} hours${leaveDays ? `, ${leaveDays} leave days` : ''}`);
+  return cell;
+}
+
+function renderCalendarSummary({ capacity, matrix, targetTotal, personRow, monthData }) {
+  const items = [];
+  if (personRow) {
+    const s = summarizeRow(personRow, capacity, null);
+    const targets = getResourceTargets(monthData);
+    const target = typeof targets[personRow.resource.id] === 'number' ? targets[personRow.resource.id] : null;
+    items.push({ label: 'Planned', value: `${formatHours(s.billableHours)}h`, sub: `of ${formatHours(s.maxHours)}h available` });
+    items.push({ label: 'Days worked', value: `${s.workedDays} / ${s.availableDays}`, sub: `${s.fullDays} full · ${s.partialDays} partial` });
+    items.push({ label: 'Leave', value: `${s.leaveDays}d`, sub: s.leaveDays ? `${formatHours(s.leaveHours)}h lost` : 'None booked' });
+    items.push({ label: 'Utilization', value: s.utilization == null ? '—' : `${Math.round(s.utilization * 100)}%`, sub: `Goal ${getSettings().utilizationGoal}%` });
+    if (target != null) {
+      const v = roundToQuarter(s.billableHours - target);
+      items.push({ label: 'Target', value: `${formatHours(target)}h`, sub: `${formatSigned(v)}h plan vs target`, tone: v >= 0 ? 'pos' : 'neg' });
+    }
+    if (s.otHours) items.push({ label: 'Weekend', value: `${formatHours(s.otHours)}h`, sub: pluralize(s.otDays, 'day') });
+  } else {
+    const team = sumStats(matrix.rows.map(row => summarizeRow(row, capacity, null)));
+    const gap = roundToQuarter(capacity.grandTotal - targetTotal);
+    items.push({ label: 'Planned', value: `${formatHours(capacity.grandTotal)}h`, sub: `Target ${formatHours(targetTotal)}h` });
+    items.push({ label: 'Gap to target', value: `${formatSigned(gap)}h`, sub: gap >= 0 ? 'On target' : 'Short', tone: gap >= 0 ? 'pos' : 'neg' });
+    items.push({ label: 'Working days', value: String(capacity.workingDayCount), sub: pluralize(capacity.holidayCount, 'public holiday') });
+    items.push({ label: 'Leave', value: pluralize(team.leaveDays, 'day'), sub: team.leaveDays ? `${formatHours(team.leaveHours)}h lost` : 'None booked' });
+  }
+  document.getElementById('calendarSummary').innerHTML = items.map(it => `
+    <div class="stat${it.tone ? ' tone-' + it.tone : ''}">
+      <span class="stat-label">${escapeHtml(it.label)}</span>
+      <span class="stat-value">${escapeHtml(it.value)}</span>
+      <span class="stat-sub">${escapeHtml(it.sub)}</span>
+    </div>`).join('');
+}
+
+function renderCalendarLegend(personRow) {
+  const el = document.getElementById('calendarLegend');
+  if (personRow) {
+    el.innerHTML = `
+      <span class="legend-item"><i class="lg f">${formatHours(fullDayHours())}</i>Full day</span>
+      <span class="legend-item"><i class="lg p">${formatHours(partialDayHours())}</i>Partial day</span>
+      <span class="legend-item"><i class="lg lv">L</i>Leave</span>
+      <span class="legend-item"><i class="lg hol">H</i>Public holiday</span>
+      <span class="legend-item"><i class="lg ub">U</i>Unbillable</span>
+      <span class="legend-item"><i class="lg we"></i>Weekend</span>
+      <span class="legend-item"><i class="lg-bar"><b style="width:70%"></b></i>Bar: hours vs. a full day</span>`;
+    return;
+  }
+  el.innerHTML = `
+    <span class="legend-item"><i class="lg-bar"><b style="width:80%"></b><em style="left:60%"></em></i>Planned vs. capacity · tick = target pace</span>
+    <span class="legend-item"><i class="lg-bar"><b class="is-under" style="width:40%"></b><em style="left:60%"></em></i>Below pace</span>
+    <span class="legend-item"><span class="cal-chip" style="--chip:var(--leave)">Name</span>On leave</span>
+    <span class="legend-item"><i class="dot dot-holiday"></i>Public holiday</span>
+    <span class="legend-item"><i class="dot dot-weekend"></i>Weekend</span>`;
+}
+
+function focusCalendarCell(cell) {
+  document.querySelectorAll('#calendarGrid .cal-cell[tabindex="0"]').forEach(c => { c.tabIndex = -1; });
+  cell.tabIndex = 0;
+  cell.focus();
+}
+
+(function wireCalendarGrid() {
+  const grid = document.getElementById('calendarGrid');
+  grid.addEventListener('click', e => {
+    const cell = e.target.closest('.cal-cell[data-date]');
+    if (cell) openDayModal(new Date(cell.dataset.date + 'T00:00:00'));
+  });
+  grid.addEventListener('focusin', e => {
+    const cell = e.target.closest('.cal-cell[data-date]');
+    if (cell) calendarFocusDate = cell.dataset.date;
+  });
+  grid.addEventListener('keydown', e => {
+    const cell = e.target.closest('.cal-cell[data-date]');
+    if (!cell) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openDayModal(new Date(cell.dataset.date + 'T00:00:00'));
+      return;
+    }
+    const steps = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+    let target = null;
+    if (steps[e.key]) {
+      target = addDays(cell.dataset.date, steps[e.key]);
+    } else if (e.key === 'Home' || e.key === 'End') {
+      const dow = (dateFromKey(cell.dataset.date).getDay() + 6) % 7; // Monday = 0
+      target = addDays(cell.dataset.date, e.key === 'Home' ? -dow : 6 - dow);
+      const cells = grid.querySelectorAll('.cal-cell[data-date]');
+      const first = cells[0].dataset.date;
+      const last = cells[cells.length - 1].dataset.date;
+      if (target < first) target = first;
+      if (target > last) target = last;
+    }
+    if (!target) return;
+    e.preventDefault();
+    const next = grid.querySelector(`.cal-cell[data-date="${target}"]`);
+    if (next) focusCalendarCell(next);
+  });
+  document.getElementById('calendarPersonSelect').addEventListener('change', e => {
+    calendarPerson = e.target.value;
+    renderCalendarTab();
+  });
+})();
 
 /* =========================================================
    DAY MODAL
@@ -1121,7 +1696,10 @@ function openDayModal(dateObj) {
   card.innerHTML = `
     <h3>${dateObj.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</h3>
     <p class="modal-sub">Week ${weekNum} of ${formatMonthLabel(currentYear, currentMonth)}</p>
+    <p class="day-total" aria-live="polite"></p>
   `;
+  const dayTotalEl = card.querySelector('.day-total');
+  const totalBefore = roundToQuarter(state.resourceList.reduce((sum, r) => sum + computeResourceDay(monthKey, r.id, dateObj, weekNum).hours, 0));
 
   const holidayWrap = document.createElement('div');
   holidayWrap.className = 'modal-holiday-toggle';
@@ -1368,6 +1946,21 @@ function openDayModal(dateObj) {
   actions.appendChild(cancelBtn);
   actions.appendChild(saveBtn);
   card.appendChild(actions);
+
+  // What the day will add up to if saved, next to what it is now.
+  function updateDayTotal() {
+    const total = holidayCheckbox.checked ? 0 : roundToQuarter(rowControls.reduce((sum, rc) => {
+      if (rc.isUnbillable || rc.isRowInactive()) return sum;
+      const base = baseHoursFor(rc.getEffectiveBillingType());
+      return sum + Math.max(0, roundToQuarter(base + (parseFloat(rc.adjustSlider.value) || 0)));
+    }, 0));
+    const diff = roundToQuarter(total - totalBefore);
+    dayTotalEl.innerHTML = `Team total <strong>${formatHours(total)}h</strong>`
+      + (diff ? ` <span class="${diff > 0 ? 'pos-text' : 'neg-text'}">${formatSigned(diff)}h</span> <span class="muted">from ${formatHours(totalBefore)}h</span>` : '');
+  }
+  card.addEventListener('input', updateDayTotal);
+  card.addEventListener('change', updateDayTotal);
+  updateDayTotal();
 
   mountModal(card);
 }
@@ -1749,6 +2342,7 @@ function renderLeaveColorPicker() {
     swatch.addEventListener('click', () => {
       selectedLeaveColor = color;
       renderLeaveColorPicker();
+      wrap.querySelector('[aria-pressed="true"]').focus();
     });
     wrap.appendChild(swatch);
   });
@@ -1757,86 +2351,294 @@ function renderLeaveColorPicker() {
 function renderLeavesTab() {
   const monthKey = getCurrentMonthKey();
   const monthData = getMonthData(monthKey);
+  const monthLabel = formatMonthLabel(currentYear, currentMonth);
+  const capacity = computeMonthCapacity(currentYear, currentMonth);
+  const matrix = buildDayMatrix(capacity);
+  const days = summarizeDays(matrix, capacity);
+  const stats = new Map(matrix.rows.map(row => [row.resource.id, summarizeRow(row, capacity, null)]));
+  const team = sumStats(Array.from(stats.values()));
+  const dates = capacity.orderedDates;
+  const monthStartStr = dates[0].dateStr;
+  const monthEndStr = dates[dates.length - 1].dateStr;
+  const todayStr = dateKeyFromDate(today);
 
+  document.getElementById('leaveListMonth').textContent = monthLabel;
+  document.getElementById('holidayListMonth').textContent = monthLabel;
+
+  // Booking form: only people on the project this month, and keep whoever was picked.
   const resourceSelect = document.getElementById('leaveResourceSelect');
-  const activeResourceList = state.resourceList.filter(r => isResourceActiveInMonth(r, currentYear, currentMonth));
-  resourceSelect.innerHTML = activeResourceList.map(r => `<option value="${r.id}">${escapeHtml(r.name)}</option>`).join('');
-
+  const previous = resourceSelect.value;
+  resourceSelect.innerHTML = matrix.resources.map(r => `<option value="${r.id}">${escapeHtml(r.name)}</option>`).join('');
+  if (matrix.byId.has(previous)) resourceSelect.value = previous;
+  const noPeople = !matrix.resources.length;
+  resourceSelect.disabled = noPeople;
+  document.getElementById('addLeaveBtn').disabled = noPeople;
   renderLeaveColorPicker();
 
-  const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
-  const defaultDate = dateKeyFromParts(currentYear, currentMonth, 1);
-  // Leave dates are deliberately unbounded — a holiday spanning a month end is common, and
-  // the range used to be clamped to the viewed month, silently discarding the rest of it.
-  document.getElementById('holidayDate').min = defaultDate;
-  document.getElementById('holidayDate').max = dateKeyFromParts(currentYear, currentMonth, daysInMonth);
+  const holidayInput = document.getElementById('holidayDate');
+  holidayInput.min = monthStartStr;
+  holidayInput.max = monthEndStr;
 
-  // Leave list
-  const leaveListEl = document.getElementById('leaveList');
-  leaveListEl.innerHTML = '';
-  const leaveRows = [];
-  Object.keys(monthData.leaves).sort().forEach(dateStr => {
-    Object.keys(monthData.leaves[dateStr]).forEach(resourceId => {
-      const resource = state.resourceList.find(r => r.id === resourceId);
-      if (!resource || !isResourceActiveInMonth(resource, currentYear, currentMonth)) return;
-      leaveRows.push({ dateStr, resourceId, resourceName: resource.name, entry: monthData.leaves[dateStr][resourceId] });
-    });
+  renderLeavePreview();
+  renderHolidayPreview();
+
+  // A window around the month, so leave that crosses the month end is listed whole.
+  const ranges = collectLeaveRanges(addDays(monthStartStr, -31), addDays(monthEndStr, 31))
+    .filter(r => r.end >= monthStartStr && r.start <= monthEndStr);
+
+  renderLeaveSummary({ team, stats, days, matrix, monthData });
+  renderWhosOut(todayStr);
+  renderLeaveGrid({ capacity, matrix, days, stats, team, monthData, todayStr });
+  renderLeaveList(ranges);
+  renderHolidayList(monthData);
+}
+
+function renderLeaveSummary({ team, stats, days, matrix, monthData }) {
+  const peopleWithLeave = Array.from(stats.values()).filter(s => s.leaveDays > 0).length;
+  let peak = 0;
+  let peakDays = [];
+  days.forEach(d => {
+    if (d.day.isWeekend || d.day.isHoliday) return;
+    const n = d.onLeave.length;
+    if (n > peak) { peak = n; peakDays = [d.day]; } else if (n && n === peak) peakDays.push(d.day);
   });
-  document.getElementById('leaveEmptyState').hidden = leaveRows.length > 0;
-  leaveRows.forEach(row => {
+  const teamSize = matrix.resources.length;
+  const holidayDates = Object.keys(monthData.holidays).sort();
+  const holidayHours = roundToQuarter(holidayDates.reduce((sum, d) => sum + holidayCost(d), 0));
+  const weekendHolidays = holidayDates.filter(d => isWeekend(dateFromKey(d))).length;
+
+  const cards = [
+    {
+      label: 'Leave this month', value: String(team.leaveDays), unit: team.leaveDays === 1 ? 'day' : 'days', accent: 'var(--leave)',
+      sub: team.leaveDays ? `${formatHours(team.leaveHours)}h of billing lost · ${pluralize(peopleWithLeave, 'person', 'people')}` : 'No leave booked'
+    },
+    {
+      label: 'Peak absence', value: String(peak), unit: peak === 1 ? 'person out' : 'people out', accent: 'var(--partial)',
+      pill: peak && teamSize ? { text: `${Math.round((peak / teamSize) * 100)}% of team`, tone: peak / teamSize >= 0.3 ? 'warn' : 'neutral' } : null,
+      sub: peak
+        ? `${formatShortDate(peakDays[0].dateObj)}${peakDays.length > 1 ? ` and ${pluralize(peakDays.length - 1, 'other day')}` : ''}`
+        : 'No leave on working days'
+    },
+    {
+      label: 'Public holidays', value: String(holidayDates.length), unit: holidayDates.length === 1 ? 'day' : 'days', accent: 'var(--holiday)',
+      sub: holidayDates.length
+        ? `${formatHours(holidayHours)}h of team billing${weekendHolidays ? ` · ${weekendHolidays} on a weekend` : ''}`
+        : 'None tagged'
+    }
+  ];
+  document.getElementById('leaveSummary').innerHTML = cards.map(kpiHtml).join('');
+}
+
+/** Today and the next two weeks, whatever month is on screen: who's away, when they're back. */
+function renderWhosOut(todayStr) {
+  const horizon = addDays(todayStr, 14);
+  const ranges = collectLeaveRanges(addDays(todayStr, -45), addDays(horizon, 45));
+  const now = ranges.filter(r => r.start <= todayStr && r.end >= todayStr && isResourceAssigned(r.resource, todayStr));
+  const soon = ranges.filter(r => r.start > todayStr && r.start <= horizon);
+  const holidays = [];
+  for (let d = todayStr; d <= horizon; d = addDays(d, 1)) {
+    const h = holidayOn(d);
+    if (h) holidays.push({ date: d, label: h.label });
+  }
+
+  const leaveRow = r => `<li class="out-row">${avatarHtml(r.resource)}<div class="out-main">
+      <div class="out-name"><strong>${escapeHtml(r.resource.name)}</strong><span class="leave-chip" style="--chip:${r.color}">${escapeHtml(r.label)}</span></div>
+      <div class="cell-meta">${escapeHtml(formatRange(r.start, r.end))} · ${pluralize(r.workingDays, 'working day')} · back ${escapeHtml(shortDay(backOn(r)))}</div>
+    </div></li>`;
+  const holidayRow = h => `<li class="out-row"><span class="avatar-sm avatar-holiday" aria-hidden="true">${svgIcon('flag')}</span><div class="out-main">
+      <div class="out-name"><strong>${escapeHtml(h.label)}</strong><span class="pill pill-neutral">Public holiday</span></div>
+      <div class="cell-meta">${escapeHtml(shortDay(h.date))}${isWeekend(dateFromKey(h.date)) ? ' · weekend' : ` · ${formatHours(holidayCost(h.date))}h of team billing`}</div>
+    </div></li>`;
+
+  const todayItems = [
+    ...holidays.filter(h => h.date === todayStr).map(holidayRow),
+    ...now.map(leaveRow)
+  ];
+  const upcoming = [
+    ...soon.map(r => ({ date: r.start, html: leaveRow(r) })),
+    ...holidays.filter(h => h.date > todayStr).map(h => ({ date: h.date, html: holidayRow(h) }))
+  ].sort((a, b) => a.date.localeCompare(b.date));
+
+  document.getElementById('whosOutMeta').textContent = `Today · ${shortDay(todayStr)}`;
+  document.getElementById('whosOut').innerHTML = `
+    <div class="out-section">
+      <h4>Out today</h4>
+      ${todayItems.length ? `<ul class="out-list">${todayItems.join('')}</ul>`
+        : `<p class="out-empty">${isWorkingDate(todayStr) ? 'Everyone is in today.' : 'Not a working day.'}</p>`}
+    </div>
+    <div class="out-section">
+      <h4>Next 14 days</h4>
+      ${upcoming.length ? `<ul class="out-list">${upcoming.map(u => u.html).join('')}</ul>`
+        : '<p class="out-empty">No leave or holidays coming up.</p>'}
+    </div>`;
+}
+
+function renderLeaveGrid({ capacity, matrix, days, stats, team, monthData, todayStr }) {
+  const table = document.getElementById('leaveGrid');
+  const dates = capacity.orderedDates;
+  if (!matrix.rows.length) {
+    table.querySelector('thead').innerHTML = '';
+    table.querySelector('tbody').innerHTML = '<tr><td class="dg-empty">No one is assigned this month.</td></tr>';
+    table.querySelector('tfoot').innerHTML = '';
+    return;
+  }
+
+  table.querySelector('thead').innerHTML = `<tr><th class="dg-name" scope="col">Person</th>${dates.map(d => {
+    const holiday = monthData.holidays[d.dateStr];
+    const cls = [d.isHoliday ? 'hol' : (d.isWeekend ? 'we' : ''), d.dateStr === todayStr ? 'dg-today' : ''].join(' ').trim();
+    const label = shortDay(d.dateStr);
+    return `<th scope="col" class="${cls}"><button type="button" class="dg-day-btn" data-date="${d.dateStr}"`
+      + ` title="${escapeAttr(`${label}${holiday ? ` — ${holiday.label}` : ''}. Click to edit the day.`)}" aria-label="${escapeAttr(`Edit ${label}`)}">`
+      + `${d.dateObj.getDate()}<small>${d.dateObj.toLocaleDateString('en-US', { weekday: 'narrow' })}</small></button></th>`;
+  }).join('')}<th class="dg-total" scope="col">Leave</th></tr>`;
+
+  table.querySelector('tbody').innerHTML = matrix.rows.map(row => {
+    const s = stats.get(row.resource.id);
+    const cells = dates.map((day, i) => {
+      const r = row.cells[i];
+      const tipBase = `${row.resource.name} · ${shortDay(day.dateStr)}`;
+      if (r.status === 'leave') {
+        const label = r.label || 'Leave';
+        return `<td class="c lv" style="--lv:${safeColor(r.color, LEAVE_COLORS[0])}" data-date="${day.dateStr}"`
+          + ` title="${escapeAttr(`${tipBase}: ${label}${r.leaveBase ? ` (${formatHours(r.leaveBase)}h lost)` : ''}`)}">${escapeHtml(label.charAt(0).toUpperCase())}</td>`;
+      }
+      const c = describeCell(r, day);
+      const cls = r.status === 'working' ? (day.isWeekend ? c.cls : '') : c.cls;
+      const text = r.status === 'working' ? (day.isWeekend ? c.text : '') : (r.status === 'holiday' ? '' : c.text);
+      return `<td class="c ${cls}" data-date="${day.dateStr}" title="${escapeAttr(`${tipBase}: ${c.tip}`)}">${text}</td>`;
+    }).join('');
+    const total = s.leaveDays ? `${s.leaveDays}d<small> · ${formatHours(s.leaveHours)}h</small>` : '—';
+    return `<tr><th class="dg-name" scope="row"><span class="resource-dot" style="background:${getResourceColor(row.resource.id)}"></span>${escapeHtml(row.resource.name)}</th>`
+      + `${cells}<td class="dg-total">${total}</td></tr>`;
+  }).join('');
+
+  table.querySelector('tfoot').innerHTML = `<tr><th class="dg-name" scope="row">People out</th>${days.map(d => {
+    const n = d.onLeave.length;
+    return `<td class="${n ? 'lv-count' : ''}">${n || ''}</td>`;
+  }).join('')}<td class="dg-total">${team.leaveDays}d</td></tr>`;
+}
+
+function renderLeaveList(ranges) {
+  const listEl = document.getElementById('leaveList');
+  listEl.innerHTML = '';
+  document.getElementById('leaveEmptyState').hidden = ranges.length > 0;
+  ranges.forEach(range => {
     const rowEl = document.createElement('div');
     rowEl.className = 'tag-row';
     rowEl.innerHTML = `
-      <span class="tag-color-chip" style="background:${safeColor(row.entry.color, LEAVE_COLORS[0])}"></span>
-      <span class="tag-date">${row.dateStr.slice(5)}</span>
-      <span class="tag-meta"><strong>${escapeHtml(row.resourceName)}</strong><span>${escapeHtml(row.entry.label)}</span></span>
-    `;
+      ${avatarHtml(range.resource)}
+      <span class="tag-meta">
+        <span class="tag-title"><strong>${escapeHtml(range.resource.name)}</strong><span class="leave-chip" style="--chip:${range.color}">${escapeHtml(range.label)}</span></span>
+        <span>${escapeHtml(formatRange(range.start, range.end))}</span>
+      </span>
+      <span class="tag-figures"><strong>${pluralize(range.workingDays, 'day')}</strong><span>${formatHours(range.hours)}h lost</span></span>`;
     const removeBtn = document.createElement('button');
-    removeBtn.className = 'danger-btn';
-    removeBtn.textContent = 'Remove';
-    removeBtn.setAttribute('aria-label', `Remove ${row.resourceName}'s leave on ${row.dateStr}`);
-    removeBtn.addEventListener('click', () => {
-      pushUndo(`Remove leave for ${row.resourceName}`);
-      delete monthData.leaves[row.dateStr][row.resourceId];
-      if (Object.keys(monthData.leaves[row.dateStr]).length === 0) delete monthData.leaves[row.dateStr];
-      saveState();
-      renderLeavesTab();
-      renderCalendarTab();
-      renderCalcTab();
-    });
+    removeBtn.type = 'button';
+    removeBtn.className = 'icon-action danger';
+    removeBtn.innerHTML = svgIcon('trash');
+    removeBtn.title = 'Remove this leave';
+    removeBtn.setAttribute('aria-label', `Remove ${range.resource.name}'s ${range.label}, ${formatRange(range.start, range.end)}`);
+    removeBtn.addEventListener('click', () => removeLeaveRange(range));
     rowEl.appendChild(removeBtn);
-    leaveListEl.appendChild(rowEl);
+    listEl.appendChild(rowEl);
   });
+}
 
-  // Holiday list
-  const holidayListEl = document.getElementById('holidayList');
-  holidayListEl.innerHTML = '';
+function renderHolidayList(monthData) {
+  const listEl = document.getElementById('holidayList');
+  listEl.innerHTML = '';
   const holidayDates = Object.keys(monthData.holidays).sort();
   document.getElementById('holidayEmptyState').hidden = holidayDates.length > 0;
   holidayDates.forEach(dateStr => {
     const holiday = monthData.holidays[dateStr];
+    const weekend = isWeekend(dateFromKey(dateStr));
     const rowEl = document.createElement('div');
     rowEl.className = 'tag-row';
     rowEl.innerHTML = `
-      <span class="tag-color-chip" style="background:var(--holiday)"></span>
-      <span class="tag-date">${dateStr.slice(5)}</span>
-      <span class="tag-meta"><strong>${escapeHtml(holiday.label)}</strong></span>
-    `;
+      <span class="avatar-sm avatar-holiday" aria-hidden="true">${svgIcon('flag')}</span>
+      <span class="tag-meta"><strong>${escapeHtml(holiday.label)}</strong><span>${escapeHtml(shortDay(dateStr))}</span></span>
+      <span class="tag-figures">${weekend ? '<span>Weekend</span><span>no effect</span>' : `<strong>${formatHours(holidayCost(dateStr))}h</strong><span>team billing</span>`}</span>`;
     const removeBtn = document.createElement('button');
-    removeBtn.className = 'danger-btn';
-    removeBtn.textContent = 'Remove';
-    removeBtn.setAttribute('aria-label', `Remove holiday ${holiday.label}`);
+    removeBtn.type = 'button';
+    removeBtn.className = 'icon-action danger';
+    removeBtn.innerHTML = svgIcon('trash');
+    removeBtn.title = 'Remove this holiday';
+    removeBtn.setAttribute('aria-label', `Remove holiday ${holiday.label}, ${shortDay(dateStr)}`);
     removeBtn.addEventListener('click', () => {
       pushUndo(`Remove holiday ${holiday.label}`);
       delete monthData.holidays[dateStr];
       saveState();
-      renderLeavesTab();
-      renderCalendarTab();
-      renderCalcTab();
+      renderAll();
+      showToast(`${holiday.label} removed`, UNDO_TOAST);
     });
     rowEl.appendChild(removeBtn);
-    holidayListEl.appendChild(rowEl);
+    listEl.appendChild(rowEl);
   });
+}
+
+/** Live "what this costs" line under the leave form, plus the inline date check. */
+function renderLeavePreview() {
+  const el = document.getElementById('leavePreview');
+  const errorEl = document.getElementById('leaveDateError');
+  const startInput = document.getElementById('leaveStartDate');
+  const endInput = document.getElementById('leaveEndDate');
+  const resource = state.resourceList.find(r => r.id === document.getElementById('leaveResourceSelect').value);
+  const s = startInput.value;
+  const e = endInput.value;
+  endInput.min = isDateKey(s) ? s : '';
+  errorEl.hidden = true;
+  endInput.removeAttribute('aria-invalid');
+
+  const showError = message => {
+    errorEl.textContent = message;
+    errorEl.hidden = false;
+    endInput.setAttribute('aria-invalid', 'true');
+    el.innerHTML = '';
+  };
+  if (isDateKey(s) && isDateKey(e) && e < s) { showError('The end date is before the start date.'); return; }
+  if (isDateKey(s) && isDateKey(e) && (dateFromKey(e) - dateFromKey(s)) / 86400000 > 366) { showError('Pick a range of a year or less.'); return; }
+  if (!resource || !isDateKey(s) || !isDateKey(e)) {
+    el.innerHTML = '<span class="muted">Pick a person and dates to see what the leave costs.</span>';
+    return;
+  }
+
+  const monthKey = getCurrentMonthKey();
+  let working = 0;
+  let already = 0;
+  let holidays = 0;
+  let elsewhere = 0;
+  let hours = 0;
+  for (let d = s; d <= e; d = addDays(d, 1)) {
+    if (isWeekend(dateFromKey(d))) continue;
+    if (holidayOn(d)) { holidays++; continue; }
+    working++;
+    if (d.slice(0, 7) !== monthKey) elsewhere++;
+    if (leaveOn(d, resource.id)) already++;
+    else hours += baseBillingOn(resource, d, { ignoreLeave: true });
+  }
+  const notes = [];
+  if (holidays) notes.push(`${pluralize(holidays, 'public holiday')} in the range`);
+  if (already) notes.push(`${already} already on leave`);
+  if (elsewhere) notes.push(`${elsewhere} in another month`);
+  el.innerHTML = working
+    ? `<strong>${pluralize(working, 'working day')}</strong> off · <strong>${formatHours(roundToQuarter(hours))}h</strong> of ${escapeHtml(resource.name)}'s billing`
+      + (notes.length ? `<div class="muted">${escapeHtml(notes.join(' · '))}</div>` : '')
+    : '<span class="muted">No working days in that range: weekends and holidays are skipped.</span>';
+}
+
+function renderHolidayPreview() {
+  const el = document.getElementById('holidayPreview');
+  const d = document.getElementById('holidayDate').value;
+  if (!isDateKey(d)) {
+    el.innerHTML = '<span class="muted">Pick a date to see what the holiday costs.</span>';
+    return;
+  }
+  const existing = holidayOn(d);
+  let html = isWeekend(dateFromKey(d))
+    ? `${escapeHtml(shortDay(d))} is a weekend, so billing doesn't change.`
+    : `${escapeHtml(shortDay(d))} · <strong>${formatHours(holidayCost(d))}h</strong> of team billing off`;
+  if (existing) html += `<div class="muted">Already tagged "${escapeHtml(existing.label)}". Adding renames it.</div>`;
+  el.innerHTML = html;
 }
 
 function escapeHtml(str) {
@@ -1845,63 +2647,111 @@ function escapeHtml(str) {
   return div.innerHTML;
 }
 
+(function wireLeavesTab() {
+  const startInput = document.getElementById('leaveStartDate');
+  const endInput = document.getElementById('leaveEndDate');
+
+  /* Quick ranges are relative to today, whatever month is on screen. */
+  const weekdayIndex = dateStr => (dateFromKey(dateStr).getDay() + 6) % 7; // Monday = 0
+  const nextWorkingDay = from => {
+    let d = addDays(from, 1);
+    for (let i = 0; i < 30 && !isWorkingDate(d); i++) d = addDays(d, 1);
+    return d;
+  };
+  const quick = [
+    { label: 'Today', range: t => [t, t] },
+    { label: 'Next working day', range: t => { const d = nextWorkingDay(t); return [d, d]; } },
+    {
+      label: 'Rest of this week', range: t => {
+        const dow = weekdayIndex(t);
+        if (dow >= 5) { const monday = addDays(t, 7 - dow); return [monday, addDays(monday, 4)]; }
+        return [t, addDays(t, 4 - dow)];
+      }
+    },
+    { label: 'Next week', range: t => { const monday = addDays(t, 7 - weekdayIndex(t)); return [monday, addDays(monday, 4)]; } }
+  ];
+  const quickWrap = document.getElementById('leaveQuick');
+  quick.forEach(q => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip-btn';
+    chip.textContent = q.label;
+    chip.addEventListener('click', () => {
+      refreshToday();
+      const [s, e] = q.range(dateKeyFromDate(today));
+      startInput.value = s;
+      endInput.value = e;
+      renderLeavePreview();
+    });
+    quickWrap.appendChild(chip);
+  });
+
+  startInput.addEventListener('change', () => {
+    // A one-day leave is the common case: fill the end in rather than make people type it twice.
+    if (isDateKey(startInput.value) && (!isDateKey(endInput.value) || endInput.value < startInput.value)) endInput.value = startInput.value;
+    renderLeavePreview();
+  });
+  endInput.addEventListener('change', renderLeavePreview);
+  document.getElementById('leaveResourceSelect').addEventListener('change', renderLeavePreview);
+  document.getElementById('holidayDate').addEventListener('change', renderHolidayPreview);
+  document.getElementById('holidayDate').addEventListener('input', renderHolidayPreview);
+  document.getElementById('leaveGrid').addEventListener('click', onDayTableClick);
+})();
+
 document.getElementById('addLeaveForm').addEventListener('submit', e => {
   e.preventDefault();
   const resourceId = document.getElementById('leaveResourceSelect').value;
+  const resource = state.resourceList.find(r => r.id === resourceId);
   const startStr = document.getElementById('leaveStartDate').value;
   const endStr = document.getElementById('leaveEndDate').value;
   const label = document.getElementById('leaveLabel').value.trim() || 'Leave';
-  if (!resourceId || !startStr || !endStr) return;
-
-  // Noon, not midnight: where DST starts at midnight the cursor used to land on 01:00 and
-  // fail the final `cursor <= end` check, dropping the last day of the leave.
-  const start = new Date(startStr + 'T12:00:00');
-  const end = new Date(endStr + 'T12:00:00');
-  if (end < start) { showToast('End date must be on or after start date'); return; }
-  if ((end - start) / 86400000 > 366) { showToast('Pick a range of a year or less'); return; }
-
-  pushUndo('Add leave');
-  let addedCount = 0;
-  let outsideThisMonthCount = 0;
-  const cursor = new Date(start);
-  while (cursor <= end) {
-    if (!isWeekend(cursor)) {
-      // A range can cross a month boundary, so each day is written into its own month bucket.
-      const monthData = getMonthData(getMonthKey(cursor.getFullYear(), cursor.getMonth()));
-      const dateStr = dateKeyFromDate(cursor);
-      if (!monthData.leaves[dateStr]) monthData.leaves[dateStr] = {};
-      monthData.leaves[dateStr][resourceId] = { label, color: selectedLeaveColor };
-      addedCount++;
-      if (cursor.getMonth() !== currentMonth || cursor.getFullYear() !== currentYear) outsideThisMonthCount++;
-    }
-    cursor.setDate(cursor.getDate() + 1);
+  if (!resource || !isDateKey(startStr) || !isDateKey(endStr)) return;
+  if (endStr < startStr || (dateFromKey(endStr) - dateFromKey(startStr)) / 86400000 > 366) {
+    renderLeavePreview();
+    document.getElementById('leaveEndDate').focus();
+    return;
   }
+
+  // Every weekday gets the entry — a range can cross months, so each day goes into its own
+  // month. Holidays get it too (they win anyway), so removing the holiday later keeps the leave.
+  const weekdays = [];
+  for (let d = startStr; d <= endStr; d = addDays(d, 1)) {
+    if (!isWeekend(dateFromKey(d))) weekdays.push(d);
+  }
+  if (!weekdays.length) { showToast('No working days in that range'); return; }
+
+  pushUndo(`Book leave for ${resource.name}`);
+  const thisMonth = getCurrentMonthKey();
+  let working = 0;
+  let elsewhere = 0;
+  weekdays.forEach(d => {
+    const monthData = getMonthData(d.slice(0, 7));
+    if (!monthData.leaves[d]) monthData.leaves[d] = {};
+    monthData.leaves[d][resourceId] = { label, color: selectedLeaveColor };
+    if (!monthData.holidays[d]) {
+      working++;
+      if (d.slice(0, 7) !== thisMonth) elsewhere++;
+    }
+  });
 
   saveState();
   e.target.reset();
-  renderLeavesTab();
-  renderCalendarTab();
-  renderCalcTab();
-  if (!addedCount) showToast('No working days in that range');
-  else if (outsideThisMonthCount) showToast(`Leave added for ${addedCount} working day(s), ${outsideThisMonthCount} in other months`);
-  else showToast(`Leave added for ${addedCount} working day(s)`);
+  document.getElementById('leaveResourceSelect').value = resourceId; // ready for the next booking
+  renderAll();
+  showToast(`${resource.name}: ${label} booked for ${pluralize(working, 'working day')}${elsewhere ? ` (${elsewhere} in another month)` : ''}`, UNDO_TOAST);
 });
 
 document.getElementById('addHolidayForm').addEventListener('submit', e => {
   e.preventDefault();
-  const monthKey = getCurrentMonthKey();
-  const monthData = getMonthData(monthKey);
   const dateStr = document.getElementById('holidayDate').value;
   const label = document.getElementById('holidayLabel').value.trim() || 'Holiday';
-  if (!dateStr) return;
+  if (!isDateKey(dateStr)) return;
   pushUndo(`Add holiday ${label}`);
-  monthData.holidays[dateStr] = { label };
+  getMonthData(dateStr.slice(0, 7)).holidays[dateStr] = { label };
   saveState();
   e.target.reset();
-  renderLeavesTab();
-  renderCalendarTab();
-  renderCalcTab();
-  showToast('Holiday added');
+  renderAll();
+  showToast(`${label} added`, UNDO_TOAST);
 });
 
 /* =========================================================
@@ -1918,7 +2768,10 @@ const ICON_PATHS = {
   chevDown: '<path d="m6 9 6 6 6-6"/>',
   chevs: '<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
-  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>'
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  calendarX: '<rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><path d="m14 14-4 4"/><path d="m10 14 4 4"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" x2="4" y1="22" y2="15"/>'
 };
 
 function svgIcon(name, cls = 'i') {
@@ -2287,13 +3140,7 @@ function renderKpis({ monthKey, capacity, matrix, pace, team, monthStats, target
     });
   }
 
-  document.getElementById('summaryCards').innerHTML = cards.map(c => `
-    <div class="kpi${c.tone ? ' tone-' + c.tone : ''}"${c.accent ? ` style="--kpi-accent:${c.accent}"` : ''}>
-      <div class="kpi-label"><span>${escapeHtml(c.label)}</span>${c.pill ? `<span class="pill pill-${c.pill.tone}">${escapeHtml(c.pill.text)}</span>` : ''}</div>
-      <div class="kpi-value">${escapeHtml(c.value)}${c.unit ? `<small>${escapeHtml(c.unit)}</small>` : ''}</div>
-      ${c.meter != null ? meterHtml(c.meter, c.meterGoal, c.meterLabel) : ''}
-      <div class="kpi-sub">${escapeHtml(c.sub)}</div>
-    </div>`).join('');
+  document.getElementById('summaryCards').innerHTML = cards.map(kpiHtml).join('');
 }
 
 /** One stacked bar: every assigned weekday's full-day hours, split by what happened to them. */
@@ -2765,16 +3612,16 @@ function renderWeeklyMatrix({ capacity, matrix, pace }) {
     return `<tr><td><span class="resource-dot inline" style="background:${getResourceColor(row.resource.id)}"></span>${escapeHtml(row.resource.name)}</td>${cells}<td class="num"><strong>${formatHours(roundToQuarter(total))}</strong></td></tr>`;
   }).join('') || `<tr><td colspan="${weeks.length + 2}" class="muted">No one is assigned this month.</td></tr>`;
 
-  const weekPace = weeks.map(w => roundToQuarter(w.indices.filter(i => !dates[i].isWeekend && !dates[i].isHoliday).length * pace.avgTarget));
+  const weekPace = weeks.map(w => w.indices.filter(i => !dates[i].isWeekend && !dates[i].isHoliday).length * pace.avgTarget);
   const weekTotals = weeks.map(w => capacity.weekTotals[w.num] || 0);
   const targetSum = roundToQuarter(weekPace.reduce((a, v) => a + v, 0));
   table.querySelector('tfoot').innerHTML = `
     <tr><td>Team</td>${weekTotals.map(v => `<td class="num">${formatHours(v)}</td>`).join('')}<td class="num">${formatHours(capacity.grandTotal)}</td></tr>
-    <tr class="tfoot-sub"><td>Target pace</td>${weekPace.map(v => `<td class="num">${formatHours(v)}</td>`).join('')}<td class="num">${formatHours(targetSum)}</td></tr>
+    <tr class="tfoot-sub"><td>Target pace</td>${weekPace.map(v => `<td class="num">${formatHours(toQuarterHour(v))}</td>`).join('')}<td class="num">${formatHours(toQuarterHour(targetSum))}</td></tr>
     <tr class="tfoot-sub"><td>Vs. pace</td>${weekTotals.map((v, i) => {
-      const diff = roundToQuarter(v - weekPace[i]);
+      const diff = toQuarterHour(v - weekPace[i]);
       return `<td class="num ${diff >= 0 ? 'pos-text' : 'neg-text'}">${formatSigned(diff)}</td>`;
-    }).join('')}<td class="num ${capacity.grandTotal - targetSum >= 0 ? 'pos-text' : 'neg-text'}">${formatSigned(capacity.grandTotal - targetSum)}</td></tr>`;
+    }).join('')}<td class="num ${capacity.grandTotal - targetSum >= 0 ? 'pos-text' : 'neg-text'}">${formatSigned(toQuarterHour(capacity.grandTotal - targetSum))}</td></tr>`;
 }
 
 /* ---- Calculations tab events ---- */
@@ -2990,7 +3837,8 @@ function simulateAmendment(resourceId, fromStr, toStr, action, opts) {
   }
 }
 
-function openAmendModal(resourceId, presetRange) {
+/** `presetAction` picks the tab the dialog opens on, e.g. 'leave' from a Book leave button. */
+function openAmendModal(resourceId, presetRange, presetAction) {
   const resource = state.resourceList.find(r => r.id === resourceId);
   if (!resource) return;
   const monthKey = getCurrentMonthKey();
@@ -3003,6 +3851,7 @@ function openAmendModal(resourceId, presetRange) {
   const capacity = computeMonthCapacity(currentYear, currentMonth);
   const before = { team: capacity.grandTotal, person: sumValues(capacity.resourceWeekTotals[resource.id]) };
   const effort = effortSliderConfig();
+  const startAction = AMEND_ACTIONS.some(a => a.value === presetAction) ? presetAction : AMEND_ACTIONS[0].value;
   let leaveColor = LEAVE_COLORS[0];
 
   prepareModal();
@@ -3028,7 +3877,7 @@ function openAmendModal(resourceId, presetRange) {
     <fieldset class="amend-block">
       <legend>Change</legend>
       <div class="action-grid">
-        ${AMEND_ACTIONS.map((a, i) => `<label class="action-card"><input type="radio" name="amendAction" value="${a.value}"${i === 0 ? ' checked' : ''}>
+        ${AMEND_ACTIONS.map(a => `<label class="action-card"><input type="radio" name="amendAction" value="${a.value}"${a.value === startAction ? ' checked' : ''}>
           <span class="action-title">${a.title}</span><span class="action-desc">${a.desc}</span></label>`).join('')}
       </div>
       <div class="action-options">
@@ -3196,6 +4045,7 @@ function openAmendModal(resourceId, presetRange) {
 
   refresh();
   mountModal(card);
+  if (startAction === 'leave') leaveLabelInput.focus();
 }
 
 /* =========================================================
