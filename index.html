@@ -59,6 +59,10 @@
             aria-selected="false" tabindex="-1">
             <span class="tab-icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg></span><span>Calculations</span>
           </button>
+          <button class="tab-btn" data-tab="help" role="tab" id="tabbtn-help" aria-controls="tab-help"
+            aria-selected="false" tabindex="-1">
+            <span class="tab-icon"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg></span><span>Help</span>
+          </button>
         </nav>
 
         <main class="content">
@@ -144,8 +148,11 @@
               </div>
               <div class="panel-card leave-calendar-card">
                 <div class="card-head">
-                  <h3>Leave calendar</h3>
-                  <span class="card-meta">Click a day to edit it</span>
+                  <h3>Leave calendar <span class="card-meta" id="leaveGridMeta"></span></h3>
+                  <div class="segmented" role="group" aria-label="Leave calendar range">
+                    <button type="button" data-leave-span="weeks" aria-pressed="true">This &amp; next week</button>
+                    <button type="button" data-leave-span="month" aria-pressed="false">Whole month</button>
+                  </div>
                 </div>
                 <div class="table-scroll">
                   <table class="day-grid leave-grid" id="leaveGrid">
@@ -177,7 +184,7 @@
                   </div>
                   <p class="field-error" id="leaveDateError" hidden></p>
                   <div class="chip-row" id="leaveQuick" aria-label="Quick ranges"></div>
-                  <label>Type <span class="field-optional">(optional)</span>
+                  <label><span>Type <span class="field-optional">(optional)</span></span>
                     <input type="text" id="leaveLabel" list="leaveLabelOptions" placeholder="e.g. Vacation, Sick leave"
                       maxlength="60">
                     <datalist id="leaveLabelOptions">
@@ -216,6 +223,7 @@
                   </label>
                   <div class="form-preview" id="holidayPreview" aria-live="polite"></div>
                   <button type="submit" class="primary-btn">Add holiday</button>
+                  <p class="field-help">Have the whole year's list? <button type="button" class="help-link" data-open-settings>Paste it in Settings</button>.</p>
                 </form>
                 <div class="list-head">
                   <h4>Holidays in <span id="holidayListMonth"></span></h4>
@@ -285,7 +293,7 @@
                 </label>
                 <span class="alloc-chip" id="targetAllocation"></span>
                 <button type="button" class="soft-btn btn-sm" id="splitTargetsBtn"
-                  title="Give each person a share of the month target in proportion to their available days">Split target by capacity</button>
+                  title="Give each person a share of the month target in proportion to the hours they are booked to bill (a partial day counts half)">Split target by capacity</button>
                 <button type="button" class="soft-btn btn-sm" id="matchTargetsBtn"
                   title="Set each person's target to their current planned hours, so later changes show as variance">Lock targets to plan</button>
                 <button type="button" class="soft-btn btn-sm" id="clearTargetsBtn">Clear targets</button>
@@ -332,6 +340,124 @@
                 <tbody></tbody>
                 <tfoot></tfoot>
               </table>
+            </div>
+          </section>
+
+          <section id="tab-help" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-help">
+            <div class="panel-header">
+              <h2>Help</h2>
+              <p class="panel-sub">How to set up a month, and what every number means. Underlined links take you to the place they describe.</p>
+            </div>
+
+            <div class="help-grid">
+              <article class="panel-card help-card help-wide">
+                <h3>Set up a month in five steps</h3>
+                <ol class="help-steps">
+                  <li><strong>Set the target.</strong> Open <button type="button" class="help-link" data-open-settings>Settings</button> and enter the month's
+                    <em>base target hours</em>, plus any <em>additional hours</em> the client asked for. New months start from the defaults set there too.</li>
+                  <li><strong>Add the people.</strong> On <button type="button" class="help-link" data-goto="resources">Resources</button>, add everyone who bills to
+                    the project. Each person starts on <em>Full days</em>. Choose <em>Partial days</em> for anyone shared with another project.</li>
+                  <li><strong>Add public holidays.</strong> Add them one at a time on <button type="button" class="help-link" data-goto="leaves">Leaves &amp; Holidays</button>,
+                    or paste the whole year's list in <button type="button" class="help-link" data-open-settings>Settings</button> (for example
+                    <code>Republic Day - 26/01/2027</code>, one per line). Each one is filed under its own month.</li>
+                  <li><strong>Book leave.</strong> On <button type="button" class="help-link" data-goto="leaves">Leaves &amp; Holidays</button>, pick the person and the
+                    dates. The type is optional; blank saves as "Leave". Weekends inside the range are skipped.</li>
+                  <li><strong>Check the plan.</strong> <button type="button" class="help-link" data-goto="calc">Calculations</button> shows planned hours against the
+                    target. If the team is short, use <em>Adjust effort to hit target</em>.</li>
+                </ol>
+                <p class="help-note">Every change saves on its own and is shared with everyone who has the passcode. Undo (or Ctrl/⌘ + Z) reverses the last change.</p>
+              </article>
+
+              <article class="panel-card help-card">
+                <h3>What each tab is for</h3>
+                <dl class="help-terms">
+                  <dt><button type="button" class="help-link" data-goto="resources">Resources</button></dt>
+                  <dd>One card per person: how they bill (Full or Partial), the dates they're on the project, week-by-week billing, and their hours, leave
+                    and utilization. <em>Amend</em> changes a date range in one go; <em>Copy setup from last month</em> repeats last month's billing and targets.</dd>
+                  <dt><button type="button" class="help-link" data-goto="calendar">Calendar</button></dt>
+                  <dd>The month day by day, for the team or one person. Click a day to change billing, book leave, fine-tune hours or mark a holiday.
+                    Holidays are shaded blue, weekends grey.</dd>
+                  <dt><button type="button" class="help-link" data-goto="leaves">Leaves &amp; Holidays</button></dt>
+                  <dd>Who's out today and soon, a leave calendar for this week and next (or the whole month), and the forms to book leave and add holidays.</dd>
+                  <dt><button type="button" class="help-link" data-goto="calc">Calculations</button></dt>
+                  <dd>The manager's view: planned vs. target, utilization, pace, where the hours went, per-person targets, and the CSV and PDF reports.</dd>
+                </dl>
+              </article>
+
+              <article class="panel-card help-card">
+                <h3>Where to change what</h3>
+                <dl class="help-terms">
+                  <dt>Someone is half on another project</dt>
+                  <dd>Set them to <em>Partial days</em> on their <button type="button" class="help-link" data-goto="resources">Resources</button> card.</dd>
+                  <dt>Someone joins or leaves mid-month</dt>
+                  <dd>Set <em>On project</em> from / to dates on their card.</dd>
+                  <dt>One week is different</dt>
+                  <dd>Use the week selectors on their card.</dd>
+                  <dt>One day is different</dt>
+                  <dd>Click the day on the <button type="button" class="help-link" data-goto="calendar">Calendar</button>.</dd>
+                  <dt>A run of days is different</dt>
+                  <dd>Press <em>Amend</em> on their card and pick the dates.</dd>
+                  <dt>Day hours, rates or the utilization goal</dt>
+                  <dd><button type="button" class="help-link" data-open-settings>Settings</button>, on the Calculations tab.</dd>
+                </dl>
+              </article>
+
+              <article class="panel-card help-card help-wide">
+                <h3>What the numbers mean</h3>
+                <dl class="help-terms help-terms-2">
+                  <dt>Full day / Partial day</dt>
+                  <dd>The hours a person bills on a working day: 8h and 4h by default (set in Settings). A partial day is a person's whole share of this
+                    project, not a short day.</dd>
+                  <dt>Allocated hours</dt>
+                  <dd>What each person is booked for: their Full or Partial day on every working day they're on the project. Two people on full days
+                    and two on partial days give 8 + 8 + 4 + 4 = 24h a day, not 4 × 8.</dd>
+                  <dt>Planned hours</dt>
+                  <dd>What the team will bill: allocated hours, minus leave, holidays and unbillable days, plus or minus fine-tunes and weekend overtime.</dd>
+                  <dt>Target</dt>
+                  <dd>Base + additional hours for the month, also shown rounded to the step in Settings (10h by default).</dd>
+                  <dt>Utilization</dt>
+                  <dd>Planned hours ÷ allocated hours, so it means the same for everyone. With a 90% goal, a full-time person with 100h allocated meets it
+                    at 90h, and a partial person with 50h allocated at 45h. Leave lowers utilization.</dd>
+                  <dt>Pace</dt>
+                  <dd>The target spread evenly over the month's working days. "vs pace" says whether the plan so far is ahead or behind that line.</dd>
+                  <dt>Fine-tune</dt>
+                  <dd>A small up or down change to one person's hours on one day, in quarter hours, made in the day editor.</dd>
+                  <dt>Adjust effort to hit target</dt>
+                  <dd>Changes everyone's remaining working days by the same percentage, so it stays fair: at 87.5%, a full day becomes 7h and a partial
+                    day 3.5h. No one person is pushed harder than the rest.</dd>
+                  <dt>Unbillable</dt>
+                  <dd>A week or month a person is on the project but not billing: they count as allocated but bill nothing.</dd>
+                  <dt>Hours lost to leave</dt>
+                  <dd>The allocated hours of each leave day: 8h for a full-day person, 4h for a partial one.</dd>
+                  <dt>Person targets</dt>
+                  <dd>Optional, on Calculations. <em>Split target by capacity</em> shares the month target by allocated hours (a partial person gets half the
+                    share). <em>Lock targets to plan</em> freezes today's plan so later changes show as variance.</dd>
+                  <dt>Weekend overtime</dt>
+                  <dd>Hours billed on a Saturday or Sunday. Set it by clicking the weekend day on the Calendar.</dd>
+                </dl>
+              </article>
+
+              <article class="panel-card help-card">
+                <h3>Settings</h3>
+                <dl class="help-terms">
+                  <dt>Target for this month</dt><dd>Base and additional hours.</dd>
+                  <dt>Import public holidays</dt><dd>Paste a list, one holiday per line: a name and a date, day first (26/01/2027, 2027-01-26 or 26 Jan 2027).</dd>
+                  <dt>Defaults for new months</dt><dd>The target a month starts with the first time it's opened, and the rounding step.</dd>
+                  <dt>Working day</dt><dd>Full-day hours, the partial day as a % of it, and the range of the effort slider.</dd>
+                  <dt>Utilization goal</dt><dd>Marks who is at or above the goal and draws a tick on every utilization bar.</dd>
+                  <dt>Billing rates</dt><dd>Optional. With a rate set, Calculations shows billable value.</dd>
+                </dl>
+              </article>
+
+              <article class="panel-card help-card">
+                <h3>Access, saving and shortcuts</h3>
+                <dl class="help-terms">
+                  <dt>Passcode</dt><dd>Ask your manager for it. Tick <em>Remember on this device</em> to skip it next time on your own computer.</dd>
+                  <dt>Saving</dt><dd>Automatic, to the shared plan. Offline changes are kept and sent when you're back online.</dd>
+                  <dt>Undo</dt><dd>The Undo button, the toast after a change, or Ctrl/⌘ + Z. History lasts until the page reloads.</dd>
+                  <dt>Calendar keys</dt><dd>Arrow keys move between days, Home/End jump within a week, Enter opens the day.</dd>
+                </dl>
+              </article>
             </div>
           </section>
 
